@@ -220,7 +220,7 @@ P8 的 7 个旋钮 7/7 在库、**12-09 exec 轴的 5–13 个旋钮不在任何
 - 同一台设备上的刷机 / 救砖工具线（Linux 下的 GUI + CLI + MCP 刷写工具，含这次实验用的 fastboot 引擎）：
   <https://github.com/xiaquwan1001/kirin-tool-linux-refresh>
 - 酷安帖（进度分享版）：<https://www.coolapk.com/feed/75225799>；2026-11-25 更新帖：<https://www.coolapk.com/feed/75262475>；
-  2026-12-09 进度 4：<https://www.coolapk.com/feed/75516434>；2026-12-13 进度 5（exec 面收口）：见本仓更新提交。
+  2026-12-09 进度 4：<https://www.coolapk.com/feed/75516434>；2026-12-13 进度 5（exec 面收口）：<https://www.coolapk.com/feed/75605809>。
 
 ## 10. 免责与边界
 
