@@ -63,3 +63,28 @@
 | 证据目录 | 一句话结论 |
 |---|---|
 | `2026-11-11T1030-fastboot-vendor-stage` | 厂商「Unlock Fastboot」= **假解锁**：搬运链路全通（`12d1:3609`→`18d1:d00d`、`product=kirin990`），但 `oem unlock` 恒回 `already fastboot unlocked`，重启后 `flash.locked=1` |
+
+## F. 窗口 PoC 与取证完整性（2026-11-27 ~ 12-03）
+
+| 证据目录 | 一句话结论 |
+|---|---|
+| `2026-11-29-alias-bootA2` | **干净退出成立**：读原语的附带写污染 `file+0xd8`（`eventpoll_release_file`），A2 消毒后 1 boot 实测 pstore 无 oops、设备不重启、uptime 连续 |
+| `2026-11-30-cleanA2` | 换域后版本的 clean-A2 4/4 样本走到 `_exit(0)`；同时给出 `O_RDWR` 允许集（`boot`/`misc`/`userdata`/`vbmeta`/`sda`/`sdd41`）与 `super`/`oeminfo` = 13 的按标签拒绝 |
+| `2026-11-30-e49-ueventd-domain` | 可用域二选一：`ueventd`(546) 能读设备标识 sysfs（model/vendor/rev/unique_number），但块设备 `open=13`；`init`(73) 反过来 |
+| `2026-12-01-userns-probe` | `userns` 可建且 ns 内 `CapEff` 满，但 `cap_userns:sys_admin` 与 `netlink_netfilter_socket` 被 AVC 拒 ⇒ 三条 userns LPE 仍不可用 |
+| `2026-12-01T0957-window-b2b` | 短接 → BD 工厂 BL 的终局：`oem unlock-state` 文案确实变了，但 `oem lock-state info` = `FB LockState: LOCKED` ⇒ 拦人的是 FB 锁位（item `0x82` 内嵌公钥 RSA），不是 FRP 数据 ⇒ 持久解锁软件侧关闭 |
+| `2026-12-02-teeos-dump` | `teeos` 8,323,072 B 全量只读 dump，与出货镜像去 4 KiB 打包头后逐字节一致（sha256 同）⇒ **原机 TEE 未被改写**，判据 10/10 |
+| `2026-12-02-r4-pageidentity` | 页身份成立（`ELS_FOPS=1` 回读 `kConfigfsReadFile/WriteFile+slide`）；附带写实测落 `0x11a8`，订正旧文档的 `0xf88` |
+| `2026-12-03-batch-dump` | `ELS_DUMP_LIST` 一窗口取回 7 个缺件分区（13,385,728 B），判据 8/8；`frp` 全零、裸盘 GPT 74 条无 `xloader`/`rescue_*` |
+
+## G. 进程面与 exec 面（2026-12-09 ~ 12-13）
+
+| 证据目录 | 一句话结论 |
+|---|---|
+| `2026-12-09-p7prime` | **P7′ 成立**：init 域合法 `setresuid(0)` ⇒ `uid 2000→0`、`CapEff` 保持全 41 位；机制 `securebits=47` 跳过 `cap_emulate_setxuid` |
+| `2026-12-09-p8land` | **P8 假 fops 落点成立**：写 `ptmx_cdev+0x48` 后 ioctl 干净落 `ENOTTY`；r1（表内容垃圾 ⇒ `try_module_get` 崩）如实留档、不计 pass |
+| `2026-12-09-p7fork` | fork 在 `copy_mnt_ns+0x2c` 撞运行期陷阱、整机复位；同签名在 `uid=2000` 历史轮次已见 ⇒ 不是 uid0 特有 |
+| `2026-12-09-p7exec-round3` | init 域「可写标签 ∩ 可执行标签 = ∅」+ 无 `execute_no_trans` ⇒ 自备 ELF / memfd / `/system/bin/sh` 结构性不可 exec（D-46） |
+| `2026-12-10-rebuild-glk` | 上机二进制**可复现**：`rebuild-glk.sh` 产出 md5 `e2204730…` 与 12-03 上机件逐字节一致；`knob-coverage.py` 查出 12-09 exec 轴 5–13 个旋钮不在 patch 里 |
+| `2026-12-13-binary-salvage` | 从 `/data/local/tmp` 只读 pull 回 7 个二进制（md5 与历史记录逐个对上），`ghostlock-batch` 与重建版相同 ⇒ 重建链独立验证 |
+| `2026-12-13-execprobe` | exec 面定论：`init→sh` = 13（策略内）、**`init→toolbox` = 13 但策略三腿全 allow**（否决在策略之外）、换域前 exec 成功但新 sh 碰 vvar 即 panic（`vvar_fault+0x30`）；E41Q3 位图与仓内 `policy.bin` 逐个对上 |
