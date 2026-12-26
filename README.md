@@ -5,6 +5,9 @@
 > 移植 `xiaobright/ghostlock-hlk-al00` 的 GhostLock 4.14 全链，适配改动只有 7 个符号地址 +
 > `mm_struct` slab 几何；随后把能力面扩到 `/proc/1/mem`、块设备只读、`fork/exec` 子进程、
 > `setcon(adbd)`、mount namespace，并解决了 AVC 旧缓存、keyring ENOKEY、干净重启、pid=0 被杀 panic 等工程坑。
+> **round19–21 稳定性收尾**：慢 trigger 根因定位（S 页回收失败）后用 order-3 排空/ION 扩池把样本成功率推到
+> 16/18（88.9%）；round20 实测 **23/23 success、0 panic**，`GHOST_CLEAN_REBOOT=1` 自动 clean reboot 4/4 PASS、
+> capture `hit=0` 0/6；round21 用受控强制 skip 注入验证 retry-on-skip 三例全 PASS（0 panic）。
 > **4.2 线（内核 5.10.43）**：早前从零移植到窗口 PoC，随后在窗口内拿到**全局 permissive
 > （`PERMISSIVE-OK`）**与**假 fops 任意内核读（`ALIAS-READ-OK`）**；旧的 7 条 MAC 候选判死仍成立
 > （C1 走的是另一条候选面）。
@@ -131,10 +134,29 @@
 
 ### 1.5 2.0 线的未决
 
-- 任意 8B 读写 / fake fops 扩展；selinuxfs `load` 写（未排期，不建议短期写）；
-- root-active 下避免 pid=0 被外部杀 / 稳定 clean reboot（当前有开关，需专用 boot）；
-- brute 阶段静默退出、`marker socket=-1` 确定性失败、stamp-loss 随机 panic；
+- 任意 8B 读写 / fake fops 扩展（280 离线标定：结构与旧式 CFI_CLANG 链成立，但**载体页 slide 时序**未解——
+  已知页 S 在 spray 时内容冻结、slide 之后才泄出，ION alias 0/300+ 命中；写升级排读链之后）；
+- `permissive_map` 扩全 type（280 共 2775 type，单 `ebitmap_node` 上限 384 位 ⇒ 全 type 需 8 节点，
+  现有 W1/next 链与页内空间不支持，不是低成本扩展）；
+- selinuxfs `load` 写（未排期，不建议短期写）；
+- root-active 下避免 pid=0 被外部杀 / 稳定 clean reboot（round20 的 `GHOST_CLEAN_REBOOT=1` 已实测 4/4 自动重启）；
+- retry-on-skip 已用受控 `GHOST_FORCE_SKIP_AT` 注入验证（round21 三例 PASS），自然 delay-skip 正样本仍待更长采样；
 - fscrypt keyring 握手稳定性；更大样本的成功率统计。
+
+### 1.6 2026-12-26 稳定性收尾（round10–21）
+
+| 轮次 | 关键结果 |
+|---|---|
+| round10–13 | handoff 延迟仪表 + T 线程 CPU 解耦（`GHOST_TRIG_CPU` 默认 CPU2）；慢 trigger 延迟守卫 0 panic；USB 预切换 `rndis,adb` 规避 adbd 重启杀进程；root-active 存活 895 s |
+| round14 | 慢 trigger 后换锁重试**否决**：12/20 panic（`rt_mutex_adjust_prio_chain+0x28c`、`x3=S+0x600`），改回「慢 trigger 安全失败」 |
+| round15–18 | 单次 marker + 2 reader（缓冲改栈局部修竞争）；capture `hit=0` 消失；`stay_on=7+Awake` 固化；12 次 4 成功 / 8 安全失败 / 0 panic |
+| round19 | **慢 trigger 根因 = S 页未被 payload 回收**（整页 diff：慢/落空 `dev=0 diffs=0`，成功 `diffs=18`）；`__free_one_page` 把页放空闲链表尾，Unmovable order3≈975 ⇒ 新增 `GHOST_DRAIN3=1100` 排空 + `ION64=800` 扩池；CPU2 下 16/18 成功（88.9%），成功链 `enter->ret` 15–44µs |
+| round20 | 默认 cleanexit 根因 = restorepid 后 HKIP `UID root escalation!` → 组退出打断辅助线程 futex cleanup → `+0x140` panic；新增 `GHOST_CLEAN_REBOOT=1`（T 仍 pid=0 时直接 `sys_reboot(RESTART)`）：4/4 自动重启，`bootreason=reboot`，pstore 完整 clean shutdown、crash 0 命中；capture 锁页首化使 `MSG_PEEK` 1432B→24B，hit=1 23/23；全轮 **23/23 success、0 panic、0 LOCK_BAD** |
+| round21 | 新增测试旋钮 `GHOST_FORCE_SKIP_AT=N`（触发线程第 N 次触发直接返回 -777，不进 `sched_setattr`）验证 retry-on-skip：marker 正例 retry 成功、W1 `pw_stamp_trig` helper 正例 retry 成功、`GHOST_TRIG_RETRY=0` 负例安全失败（`root_phases=11` holding），三例 **3/3 PASS、0 panic** |
+
+离线调研结论（2026-12-26，详见私有仓报告）：CVE-2022-42703（anon_vma UAF）在 280 未修且 shell 可达，但
+Project Zero「stack attack」绑定 x86 固定栈/ptrace/prefetch，arm64 4.14 无等价原语且无 MADV_PAGEOUT/KASAN ⇒
+**No-Go/降级**；4.14.116 其它候选（AF_UNIX UAF、Binder Bad Spin）无更稳现成链 ⇒ GhostLock 仍是基线。
 
 ---
 

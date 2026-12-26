@@ -119,3 +119,8 @@
 | `2026-12-25-round7` | 候选 A（ION/v4 marker）仍未定位 marker=-1；restorepid 后延迟重启 ⇒ T 死亡释放 payload 页、permissive_map 悬空 ⇒ `security_compute_av` Oops（故必须立即 reboot）；日志仪表与 brute 静默退出检测 |
 | `2026-12-25-round8` | **干净退出闭环成立**：`GHOST_CLEAR_MAP=after` 先清 `policydb.permissive_map.highbit` 再 restorepid，`adb reboot` 得 `bootreason=reboot`、pstore 无 panic；修锁重用/nic 早退两坑；stamp-loss 复现 |
 | `2026-12-25-round9` | AF_UNIX 3776B DGRAM 数据落 `dma-kmalloc-8k`（slabprobe 直证）；修 marker 扫描缓冲 `b[0x548]`→`b[SPRAY_LEN]`；KS 门限 5→3；盖章线程 CPU7；9 次尝试 3 成功 / 3 stamp-loss panic / 3 KS 拒绝（第二版 4 次 2 成功） |
+| `2026-12-26-round10..18` | handoff 延迟仪表 + T 钉 CPU2（handoff ms→µs）；慢 trigger 延迟守卫 0 panic；USB 预切换 `rndis,adb` 规避 adbd 重启杀进程；单次 marker + 2 reader 修竞争后 `capture hit=0` 消失；round14 换锁重试否决（12/20 panic，`x3=S+0x600`）；存活 895 s |
+| `2026-12-26-round19` | **慢 trigger 根因 = S 页未回收**（整页 diff：慢/落空 `diffs=0`，成功 `diffs=18`）；`GHOST_DRAIN3=1100`+`ION64=800` 排空 Unmovable 空闲链表；CPU2 下 16/18 成功（88.9%），成功链 `enter->ret` 15–44µs |
+| `2026-12-26-round20` | **23/23 success、0 panic、0 LOCK_BAD、0 adb-offline**；`GHOST_CLEAN_REBOOT=1` 4/4 自动 clean reboot（`bootreason=reboot`、pstore 完整 clean shutdown、crash 0 命中、无 restorepid/exit_group）；capture 锁页首化 `MSG_PEEK` 1432B→24B，hit=1 23/23；round19 基线二进制未覆盖 |
+| `2026-12-26-round21` | 受控强制 skip 注入 `GHOST_FORCE_SKIP_AT=N` 验证 retry-on-skip：marker 正例 retry 成功、W1 helper `pw_stamp_trig` 正例 retry 成功、`GHOST_TRIG_RETRY=0` 负例安全失败（`root_phases=11`），三例 3/3 PASS、0 panic |
+| 离线调研（round20/21 前后） | A″ 全 type：280 共 2775 type、单 ebitmap_node 上限 384 位，全 type 需 8 节点且现有写原语/页空间不支持 ⇒ 降级；A′ 假 fops 任意读：结构+CFI 成立但载体页 slide 时序未解（ION alias 0/300+）；CVE-2022-42703 离线标定 No-Go（x86 stack attack 不可迁 arm64）；CVE 扫描无更稳替代 ⇒ GhostLock 仍基线 |
