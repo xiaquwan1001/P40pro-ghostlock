@@ -88,3 +88,34 @@
 | `2026-12-10-rebuild-glk` | 上机二进制**可复现**：`rebuild-glk.sh` 产出 md5 `e2204730…` 与 12-03 上机件逐字节一致；`knob-coverage.py` 查出 12-09 exec 轴 5–13 个旋钮不在 patch 里 |
 | `2026-12-13-binary-salvage` | 从 `/data/local/tmp` 只读 pull 回 7 个二进制（md5 与历史记录逐个对上），`ghostlock-batch` 与重建版相同 ⇒ 重建链独立验证 |
 | `2026-12-13-execprobe` | exec 面定论：`init→sh` = 13（策略内）、**`init→toolbox` = 13 但策略三腿全 allow**（否决在策略之外）、换域前 exec 成功但新 sh 碰 vvar 即 panic（`vvar_fault+0x30`）；E41Q3 位图与仓内 `policy.bin` 逐个对上 |
+
+## G2. 4.2 线后段：permissive / 假 fops 任意读 / 降级线关闭（2026-12-14 ~ 12-19）
+
+| 证据目录 | 一句话结论 |
+|---|---|
+| `2026-12-14-p8cfi` | P8 假表 `.unlocked_ioctl` 槽：5 boot 未达成判据（ENOTTY 未生效），根因收敛到页身份；r4 自伤 panic 如实留档 |
+| `2026-12-15-p8pageid` | 页身份 oracle：可信轮读到 `init_task.comm="swapper/"`，但 `payload_base` 所指页三点探测全 0 ⇒ `PAGE-NOT-OURS`；附带写不能指 text（r3 panic） |
+| `2026-12-16-fopsalias` | **`ALIAS-READ-OK`**：假 fops 放进 physmap alias 页（页身份构造保证），KCFI 接受；r5 经 `ASHMEM_SET_NAME` 覆写 `configfs_buffer->page` 后 `pread` 读出 `init_task.comm="swapper/0"` ⇒ 单 boot 进程内任意内核读 |
+| `2026-12-16-permissive` | **C1 `PERMISSIVE-OK`**：写 `selinux_state+8` 指向只读保护池页 +1 使 `security_compute_av` 返回 `allowed=~0`；写前 policy open=13 → 写后 fd=5 errno=0，随后还原；两轮 35 boot / 7 hit |
+| `2026-12-16-emui11-flash` | 降级线：EMUI 11.0.0.168 经临时 loader fastboot 全量刷入 50/50、首启成功，但系统内 USB/adb 仍零枚举 |
+| `2026-12-16-emui11-180-nousb` | 升到 11.0.0.180 仍无任何 `12d1:*`/`18d1:*` 枚举 ⇒ 按用户口径降级解锁 BL 路线阶段性放弃（非机制判死） |
+| `2026-12-16-harmony2-usb-restore` | 升到 HarmonyOS 2.0.0.166 后立刻恢复 `12d1:108a` 与 adb；降级线排期关闭（F-08） |
+| `2026-12-18-harmony2-feasibility` | HarmonyOS 2.0 只读可行性：2.0.0.166 / 4.14.116 / `FUTEX_PI=y` / CFI_CLANG / HKIP 项 / `SELINUX_DEVELOP` 未编 / perf_event_paranoid=3 / kallsyms 拒绝 |
+| `2026-12-19-permprobe-v2` | perm-probe-v2 上机 16 boot / 0 hit（adb-lost 10、exited 6，pstore 无 panic 签名），未到 permissive 门口；随后停 4.2 上机 |
+| `2026-12-20-harmony2-direct` | 2.0.0.166 系统内零写只读直证：config/policy props；`STATIC_USERMODEHELPER` 未编、HKIP 项、policyvers 29.0 |
+
+## H. 2.0 线：HarmonyOS 2.0.0.280 非持久 root（2026-12-25 ~ 12-26）
+
+| 证据目录 | 一句话结论 |
+|---|---|
+| `2026-12-25-280-direct` | 2.0.0.280 只读直证：4.14.116（2022-09-29）、Android 10/SDK29、`flash.locked=1`/green/enforcing、关键 config 与 policyvers=29.0 |
+| `2026-12-25-root-280` | **2.0.0.280 实机非持久 root 首次成功**：移植 HLK-AL00 GhostLock 4.14 全链，`FINAL uid=0 gid=0 ctx='u:r:shell:s0'`，单 boot 无 panic，`locked=1` 不变；broker 邮箱执行 `id` |
+| `2026-12-25-capability` | 能力面扩展：`/proc/1/mem` 只读 pread、`boot` 分区只读 pread（未写）、设备节点只读、`/data` 可创建、`unshare(CLONE_NEWNS)+mount tmpfs`、`setxattr(selinux)`、selinuxfs 只读、CAP_SYSLOG dmesg、keyring `add_key` |
+| `2026-12-25-capability2` | 定位 final `/data/local/tmp` EACCES(13) 根因 = AVC 旧缓存节点（permissive_map 仅 cache miss 重算）；`cache_threshold` 512→0→churn 可恢复（后续改用安全 churn，不用 0）；selinuxfs 只读枚举 |
+| `2026-12-25-capability3` | 安全 churn（512→64→多类 miss→512）两次独立 boot 修复 EACCES；pstore 直证异常重启根因 `Attempted to kill the idle task!`（fake pid=0 被信号）；**fork/exec 成功**：子进程 exec sh 得 `context=u:r:kernel:s0` |
+| `2026-12-25-capability4` | 安全 churn 集成 final 首步通过；fork 子进程 `_exit(42)`/`exec exit 7` 正常 wait 回收；`setcon(adbd)` 后 exec sh 得 `u:r:shell:s0`；直证 pid=0 线程被系统 kill 会 idle-task panic |
+| `2026-12-25-stability5` | pstore call trace 取到 panic 在 `do_exit ← do_group_exit ← get_signal`；信号硬化后 root-active 存活 10m33s（kill TERM/HUP/INT/QUIT/USR2 均存活）；修正 KernelSnitch 假拒绝；fscrypt keyring 本轮 2/2 ENOKEY（下轮修复） |
+| `2026-12-25-round6` | keyring `/data` ENOKEY 根因同样为旧 AVC 节点；keyprep 前先 churn 修复（两 boot 复现）；`GHOST_RESTORE_PID=1` 写 pid/tgid 非 0 后立即 `adb reboot` 得 `bootreason=reboot` 干净重启；marker socket=-1 仍确定性失败 |
+| `2026-12-25-round7` | 候选 A（ION/v4 marker）仍未定位 marker=-1；restorepid 后延迟重启 ⇒ T 死亡释放 payload 页、permissive_map 悬空 ⇒ `security_compute_av` Oops（故必须立即 reboot）；日志仪表与 brute 静默退出检测 |
+| `2026-12-25-round8` | **干净退出闭环成立**：`GHOST_CLEAR_MAP=after` 先清 `policydb.permissive_map.highbit` 再 restorepid，`adb reboot` 得 `bootreason=reboot`、pstore 无 panic；修锁重用/nic 早退两坑；stamp-loss 复现 |
+| `2026-12-25-round9` | AF_UNIX 3776B DGRAM 数据落 `dma-kmalloc-8k`（slabprobe 直证）；修 marker 扫描缓冲 `b[0x548]`→`b[SPRAY_LEN]`；KS 门限 5→3；盖章线程 CPU7；9 次尝试 3 成功 / 3 stamp-loss panic / 3 KS 拒绝（第二版 4 次 2 成功） |

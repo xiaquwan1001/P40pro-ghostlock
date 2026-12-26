@@ -1,26 +1,146 @@
-# GhostLock (CVE-2026-43499) on Kirin 990 5G / Huawei P40 Pro — 移植进度复盘
+# GhostLock (CVE-2026-43499) on Kirin 990 5G / Huawei P40 Pro — 非持久 root 移植复盘（4.2 / 2.0 双线）
 
-> 一个**非持久 root** 的内核提权移植记录：华为 P40 Pro（ELS-AN00，麒麟 990 5G，HarmonyOS 4.2 /
-> Android 12，内核 5.10.43）上把 GhostLock 跑到 `uid 0`，随后逐层把能力面推到**窗口 PoC**
-> （`u:r:init:s0` + 块设备可读写 + 干净退出），并把 SELinux / HKIP / 进程面（fork / exec）的候选一条条判死。
-> 成败都写：**持久化至今没有软件路径**。
+> 一个**非持久 root** 的内核提权移植记录：华为 P40 Pro（ELS-AN00，麒麟 990 5G）。
+> **最新主线（2026-12-25/26）**：HarmonyOS **2.0.0.280**（内核 4.14.116）实机**非持久 root 成功** ——
+> 移植 `xiaobright/ghostlock-hlk-al00` 的 GhostLock 4.14 全链，适配改动只有 7 个符号地址 +
+> `mm_struct` slab 几何；随后把能力面扩到 `/proc/1/mem`、块设备只读、`fork/exec` 子进程、
+> `setcon(adbd)`、mount namespace，并解决了 AVC 旧缓存、keyring ENOKEY、干净重启、pid=0 被杀 panic 等工程坑。
+> **4.2 线（内核 5.10.43）**：早前从零移植到窗口 PoC，随后在窗口内拿到**全局 permissive
+> （`PERMISSIVE-OK`）**与**假 fops 任意内核读（`ALIAS-READ-OK`）**；旧的 7 条 MAC 候选判死仍成立
+> （C1 走的是另一条候选面）。
+> 所有版本线都**非持久**：`flash.locked=1` 不动，无分区/块设备写，重启即回滚；持久化至今没有软件路径。
 >
 > 英文一句话：*A field report of porting GhostLock (CVE-2026-43499) to a Kirin 990 5G device:
-> non-persistent uid-0 root from `adb shell` alone, pushed to a short in-kernel read/write window,
-> with every SELinux/HKIP bypass, fork and exec candidate falsified — includes the evidence index
-> and the exact reason each one died.*
+> non-persistent uid-0 root on HarmonyOS 2.0.0.280 (kernel 4.14.116) with fork/exec and clean reboot,
+> plus the earlier 4.2 / 5.10.43 line's in-window global permissive and fake-fops arbitrary kernel read —
+> includes all falsified candidates, engineering pitfalls, and the evidence index.*
 >
 > 本仓库只放**已脱敏**的复盘与证据索引；原始证据（pstore 转储、反汇编、运行日志）留在私有工作仓库。
 > 不含设备 SN / IMEI / 基带 / 账号 / 主机路径。
-
-关键词 / Keywords：GhostLock、CVE-2026-43499、Linux 内核提权、LPE、root、非持久 root、
-华为 P40 Pro、ELS-AN00、麒麟 990 5G（Kirin 990 5G）、HarmonyOS 4.2、Android 12、内核 5.10.43、
-SELinux、HKIP（Huawei Kernel Integrity Protection）、KASLR、`perf_event_paranoid`、`futex`、
-任意读原语 / 任意写原语、adb shell、MRX-W09、GOT-W29。
+>
+> 关键词 / Keywords：GhostLock、CVE-2026-43499、Linux 内核提权、LPE、root、非持久 root、
+> 华为 P40 Pro、ELS-AN00、麒麟 990 5G（Kirin 990 5G）、HarmonyOS 2.0.0.280、HarmonyOS 4.2、
+> Android 10 / 12、内核 4.14.116 / 5.10.43、SELinux、permissive、HKIP（Huawei Kernel Integrity Protection）、
+> KASLR、KernelSnitch、`futex`、任意读原语 / 任意写原语、adb shell、fork/exec、setcon、clean reboot、
+> MRX-W09、GOT-W29。
 
 ---
 
-## 1. 一句话结论
+## 0. 一页速览（两条版本线）
+
+| 项 | **2.0 线（当前主线）** | **4.2 线（早期）** | 3.0 线 |
+|---|---|---|---|
+| 系统 / 内核 | HarmonyOS 2.0.0.280（C00E230R6P6），Android 10 / SDK 29，内核 **4.14.116**（2022-09-29 构建） | HarmonyOS 4.2.0.121，Android 12 / SDK 31，内核 **5.10.43**（2025-11-04 构建） | 103.x（内核/构建日未知） |
+| BL / 入口 | `flash.locked=1`、green、enforcing；只要 `adb shell` | 同左；只要 `adb shell` | 未投入 |
+| 最高成果 | **实机 uid=0（单 boot、无 panic）**：移植 HLK-AL00 GhostLock 4.14 全链；`cred=&init_cred` + `permissive_map` fake ebitmap；broker 下发 root 命令；`fork/exec` 子进程成功；clean reboot 可选 | **窗口内全局 permissive（`PERMISSIVE-OK`）** + **假 fops 任意内核读（`ALIAS-READ-OK`）** + 窗口 PoC / 两个可用域 | — |
+| 边界 | 非持久、`flash.locked=1` 不变；`permissive_map` 只放行 `kernel`/`shell` 两个 type；pid=0 线程被杀会 idle-task panic 自愈；成功率非确定 | 窗口 ~100–250 s、路由命中率 ~20%（35 boot / 7 hit）；12-19 上机 16 boot / 0 hit 后停；设备后来转 2.0 线 | — |
+| 文档 / 证据 | 本文 §1；证据索引 `docs/evidence-index.md` H 节 | 本文 §2；证据索引 A–G 节 | — |
+
+> 设备当前在 HarmonyOS 2.0.0.280；回 4.2 需要整包回刷 4.2.0.121（回滚包在私有仓）。
+> 更新时间：2026-12-26。
+
+---
+
+## 1. 2.0 线：HarmonyOS 2.0.0.280 非持久 root（2026-12-25/26）
+
+### 1.1 设备与直证
+
+| 项 | 读数 |
+|---|---|
+| 型号 / 系统 | ELS-AN00 / `ELS-AN00 2.0.0.280(C00E230R6P6)`，Android 10 / SDK 29 |
+| 内核 | `4.14.116 #1 SMP PREEMPT Thu Sep 29 03:46:33 CST 2022`（clang 9.0.3） |
+| 锁态 | `ro.boot.flash.locked=1`、`verifiedbootstate=green`、`veritymode=enforcing`（利用前后不变） |
+| SELinux | `Enforcing`、`policyvers=29.0`；shell=`u:r:shell:s0` |
+| config 关键项 | `FUTEX_PI=y`、`LTO_CLANG=y`、`CFI_CLANG=y`、`MODULE_SIG_FORCE=y`+`MODVERSIONS=y`、`PANIC_ON_OOPS=y`、`HKIP_PRMEM=y`、`HKIP_SELINUX_PROT=y`、`HKIP_PROTECT_CRED` 未编、`SELINUX_DEVELOP/DISABLE` 未编、`STATIC_USERMODEHELPER` 未编、`perf_event_paranoid=3`、`/proc/kallsyms` 拒绝 |
+| 判据来源 | 2.0.0.280 只读直证 + 官方 CDN 全量包 `boot.img` / `Image` / `kallsyms` 反汇编（私有仓） |
+
+### 1.2 新路线：移植 GhostLock 4.14 全链
+
+来源 `xiaobright/ghostlock-hlk-al00`（HLK-AL00 / HarmonyOS 2.0.0.270 / 4.14.116）。链条：
+
+`KernelSnitch 泄 mm_struct` → order-3 `mm_struct` slab 回收为 AF_UNIX skb 页 → MCAST 盖章 →
+`FUTEX_CMP_REQUEUE_PI` EDEADLK 回滚 → `rb_erase_cached` 写原语 → `rt_sched_class` 泄 KASLR slide →
+`pid=0` 绕 HKIP → `real_cred/cred=&init_cred` → `permissive_map` 指向页内 fake ebitmap
+（`kernel=786` / `shell=1160`）。
+
+相对 HLK 原稿的适配改动（逐项有 280 镜像/设备直证）：
+
+| 项 | HLK-AL00 原值 | 280（ELS-AN00） |
+|---|---|---|
+| `mm_struct` slab 几何 | 34 obj | **1024 B / 32 obj/slab**，爆破步长 **0x400**，`pre=30` |
+| 符号地址（7 个） | HLK kallsyms | 280 kallsyms（`policydb` 的 `PD_LINK`、`init_cred`、`init_user_ns`、`init_task`、`rt_sched_class`、`fair_sched_class` 等） |
+| 无需改动 | — | 任务/cred 偏移（`pid=0x830`、`real_cred=0x9F0`、`cred=0x9F8`、`pi_lock=0xAE0`…）、`permissive_map.node/highbit=+0x1C0/+0x1C8`、MCAST/futex 栈几何、`remove_waiter` 未修形式、HKIP `pid==0` 豁免、`get_selinux_enforcing` 恒 1 |
+
+**成功判据**（2026-12-25 首次）：单 boot、无 panic、`boot_id`/uptime 连续，
+`[rt] FINAL uid=0 gid=0 ctx='u:r:shell:s0'`；`flash.locked=1` 不变；未写 boot/vbmeta/super/misc/oeminfo、
+零分区/块设备写。root 线程进入文件邮箱 broker（`/data/local/tmp/ghost_cmd` → 执行 → `/data/local/tmp/ghost_out`），
+实测 `id` 返回 `uid=0 gid=0`。
+
+> 域说明：root 线程 `/proc/self/attr/current` 仍显示 `u:r:shell:s0`（task blob），但 dmesg AVC 行直证其
+> cred 域为 `u:r:kernel:s0` 且 `permissive=1`（`permissive_map` 只放行 `kernel` / `shell` 两个 type）。
+
+### 1.3 能力面（2026-12-25 多轮实测）
+
+**成立**：
+- `/proc/1/mem` 只读打开并 `pread` 成功（读到 init ELF `7f454c46`）；`/proc/1/maps` 可读；
+- 设备节点只读 open 正常（mali0/ashmem/binder/hwbinder/ion/fuse/kmsg/ptmx/random/zero）；
+  `/dev/block/by-name/boot` 只读 `pread` 成功（`ANDROI`），**未写任何块设备/分区**；
+- 可 create `/data/local/tmp`、`/data/local`、`/data/adb`、`/data/vendor`、`/dev`；`/system`、`/vendor`、`/init` O_WRONLY = EROFS(30)；
+- `unshare(CLONE_NEWNS)+mount(tmpfs)` 成功并可写（含 `context=` 标签）；`NEWUTS/NEWIPC/NEWNET` = EINVAL；
+  `setxattr(security.selinux)` 可在 `/dev` 临时文件上重标；
+- selinuxfs 只读可读 `/sys/fs/selinux/policy`（1,036,103 B）；`load/enforce/disable` 未写；
+  `/sys/fs/selinux/avc/cache_threshold` 可读写（瞬态 64 后写回 512）；
+- keyring：T 有 session/user/user-session keyring，`add_key` 成功；fscrypt keyring 握手修复后可用；
+- `CAP_SYSLOG` 读 `dmesg` 成功；`/proc/kcore`、`/dev/mem` 不存在，kallsyms 被 HUAWEI_HIDESYMS 置 0；
+- **fork/exec 成功**（专用 boot）：T fork 子进程继承 fake root cred（`uid=0 gid=0`）；
+  子进程 `execve("/system/bin/sh")` 成功：`uid=0(root) gid=0(root) context=u:r:kernel:s0`，`EXEC_RC=0`，无 panic；
+  子进程 `_exit(42)` / `exec sh; exit 7` 均被父正常 `wait` 回收；
+  fork 子进程 `setcon('u:r:adbd:s0')` 成功，随后 `exec sh` 成功（`context=u:r:shell:s0`、`EXEC_RC=0`）；
+- 只读面增量：root T 可读 shell 不可读的 `/vendor/bin/hisecd`、`hwsecurity-service`。
+
+**边界 / 缺口**：未测任意 8B 读写 / fake fops 扩展；未写 selinuxfs `load`（评估不建议短期写）；
+`permissive_map` 只放行两个 type，不是全 type permissive；fscrypt keyring 握手仍有间歇失败
+（修后两个独立 boot 复现成功，但更早一轮 2/2 失败）。
+
+### 1.4 工程坑与修复（这部分对同好最有参考价值）
+
+1. **旧 AVC 缓存节点**：`permissive_map` 只在 cache miss 重算时置 `AVD_FLAGS_PERMISSIVE`，
+   之前缓存的 deny（如 shell→init:key、`/data/local/tmp` 创建）会继续拒绝 ⇒ `EACCES(13)`。
+   修复 = 安全 churn：`cache_threshold 512 → 64 → 多类 AVC miss → 写回 512`（直证 `C_tmp` 从 fail/13 变 ok/0，
+   两个独立 boot 复现；**不用 `threshold=0`**，避免额外扰动）。同源修复了 keyring `/data` ENOKEY(126)
+   （keyprep 前先 churn）。
+2. **pid=0 线程被外部杀死 ⇒ idle-task panic**：fake `pid=0` 的 T 收到致命信号或 `adb reboot` 会 `do_exit` 触发
+   `Attempted to kill the idle task!` 自愈重启（pstore 直证 `CPU:0 PID:0 Comm:ghost1-280`）。
+   信号硬化（忽略 TERM/HUP/INT/QUIT/PIPE/USR2 + 阻塞可捕获信号）后 root-active 存活 **10m33s**
+   （此前约 2 分钟自发 panic）；`oom_score_adj=-1000`、`VmRSS≈1.1MB` 排除 lmkd/OOM 归因，
+   但系统 kill 路径仍可能命中。
+3. **干净重启路线（`GHOST_RESTORE_PID=1` + `GHOST_CLEAR_MAP=after`）**：
+   先清 `policydb.permissive_map.highbit`（leaf-zero `P4_LOCK_CLEAR=0x000`，交替 19/18 nice 触发），
+   再 right 变体写 `*(task+0x830)=S+0xE68`（pid/tgid 非 0）恢复 pid，随后**立即** `adb reboot` 得
+   `ro.boot.bootreason=reboot`、pstore 无 panic；重启后 2.0.0.280 / locked=1 / enforcing / threshold=512 正常。
+   注意：restorepid 后延迟重启会因 T 死亡释放 payload 页、而 `permissive_map` 仍指向该页 ⇒
+   `security_compute_av` Oops。另外清 highbit 的 leaf-zero 不能重用旧锁；直接 trigger 必须交替 nice
+   （否则 `__sched_setscheduler` 早退）。
+4. **其它实现坑**：`spray_prefill` 必须盯 `dma-kmalloc-8k`（AF_UNIX 3776 B DGRAM 的 skb 数据落这里，不是 4k）；
+   marker 重试扫描缓冲原 `b[0x548]` 读不到重试锁的 `ph->right`；KernelSnitch 低候选门限 5→3
+   （高负载下真页偶发只有 3–4 个候选）；盖章线程钉 CPU7（避开后台 dexopt 占小核）。
+5. **成功率（round9，样本仍小）**：9 次尝试 **3 成功 / 3 stamp-loss panic / 3 KS 低候选拒绝**；
+   第二版（CPU7 + 门限 3）4 次 **2 成功** / 1 panic（marker 阶段 `+0x28c`）/ 1 KS 拒绝。
+   确定性 bug 已修；`rt_mutex_adjust_prio_chain` stamp-loss 与 marker 阶段随机 panic 未根除，靠跨 boot 重试。
+   失败均安全（安全退出 / holding / panic 自愈），无持久影响。
+
+### 1.5 2.0 线的未决
+
+- 任意 8B 读写 / fake fops 扩展；selinuxfs `load` 写（未排期，不建议短期写）；
+- root-active 下避免 pid=0 被外部杀 / 稳定 clean reboot（当前有开关，需专用 boot）；
+- brute 阶段静默退出、`marker socket=-1` 确定性失败、stamp-loss 随机 panic；
+- fscrypt keyring 握手稳定性；更大样本的成功率统计。
+
+---
+
+## 2. 4.2 线（5.10.43，2026-11 ~ 12-19）复盘
+
+### 2.1 一句话结论（4.2，截至 12-13）
 
 **拿到了「重启即失效的 root」**：`uid 0` + 一组 capabilities，但仍在 `u:r:shell:s0` 域里；
 从 `adb shell` 起算约 **42 秒**进入（早期测得 39 s），之后每次提权约 2 秒；重启后一切恢复原状。
@@ -35,9 +155,9 @@ SELinux、HKIP（Huawei Kernel Integrity Protection）、KASLR、`perf_event_par
 窗口 ~100–250 s，且**有干净退出的解法**（消毒 `file+0xd8`）。
 但**进程面仍是进程内一次性**：fork 崩、exec 在 init 域被拒（其中一侧的否决在 SELinux 策略**之外**）、
 换域前 exec 成功但新进程立刻 vvar 崩溃 ⇒ 拿不到「可下命令的 root shell」，也没有持久化。
-详见 §7c–§7e 与 §8。
+详见 §2.9–§2.11 与 §2.13。
 
-## 2. 前提条件（都是实测，不是假设）
+### 2.2 前提条件（4.2，都是实测，不是假设）
 
 | 项 | 实测值 |
 |---|---|
@@ -48,7 +168,7 @@ SELinux、HKIP（Huawei Kernel Integrity Protection）、KASLR、`perf_event_par
 | 入口 | 只要 `adb shell`（uid 2000 / `u:r:shell:s0`）——不重签 APK、不要 Shizuku、不需要任何 app 配合 |
 | 漏洞是否已修 | **没修**：`remove_waiter@0x19d830` 仍用 `current` 取任务指针；内核构建日早于全部 2026 年的 LPE |
 
-## 3. 走过的四步（每步都有可复现判据）
+### 2.3 走过的四步（每步都有可复现判据）
 
 1. **零写泄露**：`perf_event_paranoid = -1`，`perf_event_open` 在 shell 域放行 ⇒ 采样直接拿到
    KASLR slide 与 `current`（task_struct）。这一步不写内核，失败也炸不了设备。
@@ -63,7 +183,7 @@ SELinux、HKIP（Huawei Kernel Integrity Protection）、KASLR、`perf_event_par
 → `setresuid` → `execve`。pid==0 任务一旦 exit 就 `panic("Attempted to kill the idle task")`，
 所以「不返回」反而能把窗口拉到 **≥11 分钟**（实测）。
 
-## 4. 判死清单（这部分信息量最大）
+### 2.4 判死清单（4.2 的候选，这部分信息量最大）
 
 | 候选 | 结局 | 死因（关键） |
 |---|---|---|
@@ -78,7 +198,7 @@ SELinux、HKIP（Huawei Kernel Integrity Protection）、KASLR、`perf_event_par
 方法论教训：**拿到写原语 ≠ 写进去了**。中途有一版 route 报全绿，实际内核一个字节都没改——
 从那以后每个证据目录都要求有 pstore / 反汇编这类**外部观测面**。
 
-## 5. 拿到的能力面（以及它的边界）
+### 2.5 早期能力面（11-15 ~ 11-17，以及它的边界）
 
 - **有**：`uid 0`、`CapPrm=CapEff=CapBnd=ffffff8077ac0fff`、`context=u:r:shell:s0`；
   常驻 root worker，`run` 端到端 ≈ 2 s；进程可看、`am/pm/dumpsys` 可用（与 shell 等价）。
@@ -88,7 +208,7 @@ SELinux、HKIP（Huawei Kernel Integrity Protection）、KASLR、`perf_event_par
 - **代价**：被顶替的是 pid==0 的 idle 任务，收尾必然 panic 重启 ⇒ 这是「一次会话里干完活」的 root，
   不是日常 root。
 
-### 5b. 窗口 PoC 层的真实能力面（2026-11-30 之后，取代上面的浅层描述）
+#### 2.5.1 窗口 PoC 层的真实能力面（2026-11-30 之后，取代上面的浅层描述）
 
 | 项 | 实测 |
 |---|---|
@@ -98,7 +218,7 @@ SELinux、HKIP（Huawei Kernel Integrity Protection）、KASLR、`perf_event_par
 | 退出 | **可以干净退出**：读原语的附带写会污染 `file+0xd8`（`eventpoll_release_file` 崩溃的统一地址），A2 消毒后 1 boot 实证 pstore 干净、uptime 连续 |
 | 仍不能 | 改 MAC（`load_policy` 全策略 0 条 allow）、`.text` patch、模块、ptrace 跨域、**fork**（假 mm 下 `copy_mnt_ns+0x2c` 运行期陷阱）、**exec**（见 §7e） |
 
-## 6. 设备权威数值（便于别人对照，不是通用）
+### 2.6 设备权威数值（4.2 镜像，便于别人对照，不是通用）
 
 | 符号 / 字段 | 值或偏移 |
 |---|---|
@@ -111,12 +231,12 @@ SELinux、HKIP（Huawei Kernel Integrity Protection）、KASLR、`perf_event_par
 
 > 这些值**只对同一镜像**成立，换版本必重新从固件机器码复算。
 
-## 7. 证据索引
+### 2.7 证据索引
 
 逐目录结论见 [docs/evidence-index.md](docs/evidence-index.md)（33 个证据目录里与本议题相关的 30 个，
 每个一句结论 + 关键数字）。
 
-## 7b. 2026-11-25 更新（生命周期刻画 + 内核面逐个判死）
+### 2.8 2026-11-25 更新（生命周期刻画 + 内核面逐个判死）
 
 **root 生命周期**（证据 `evidence/2026-11-25-detached-root`）
 
@@ -149,7 +269,7 @@ SELinux、HKIP（Huawei Kernel Integrity Protection）、KASLR、`perf_event_par
 **外围**：上游 kirin-tool 维护者合并了我们的 GUI 修复（PR #2），按 scope 关闭了 CLI/MCP 那条（「这个仓库要做 Kirin-Tool 的忠实 Linux 移植」）；
 已按新 scope 提 PR #5（4 个「假成功」修复 + 1 个上游本来就红的 boundary 哈希修复；0 error / 149 warning = 基线，4 套 harness PASS）。
 
-## 7c. 2026-11-27 ~ 11-29 更新：从「4 发一次性写」到窗口 PoC
+### 2.9 2026-11-27 ~ 11-29 更新：从「4 发一次性写」到窗口 PoC
 
 这一段是把写原语的**强度**重新打开后得到的东西（机制、判据全在私有仓，这里只留结论）。
 
@@ -171,7 +291,7 @@ SELinux、HKIP（Huawei Kernel Integrity Protection）、KASLR、`perf_event_par
 | `userns` 提权（CVE-2022-0185 / 2024-1086 / 2023-0386） | ns 可建且 `CapEff` 满，但 `cap_userns:sys_admin` 与 `netlink_netfilter_socket` 被 AVC 拒 |
 | 持久解锁（软件侧） | 短接 → BD 工厂 BL 的现场实验已关闭：`oem unlock-state` 文案确实变了，但 `oem lock-state info` = `FB LockState: LOCKED` ⇒ 真正拦人的是 FB 锁位（oeminfo item `0x82` 的内嵌公钥 RSA 验签），不是 FRP 数据 |
 
-## 7d. 2026-12-09 更新：进程面（P7′ / P8 / fork / exec 判死）
+### 2.10 2026-12-09 更新：进程面（P7′ / P8 / fork / exec 判死）
 
 1. **P7′ 成立**：`u:r:init:s0` 下合法 `setresuid(0)` 把 `uid 2000→0`、`CapEff` 仍全 41 位；换域后再写 cred 全 `EACCES` ⇒ 那 41 位只能是内核自己留的。
    机制 = `securebits=47`（`SECURE_NO_SETUID_FIXUP`）让 `cap_emulate_setxuid` 整段被跳过 ⇒ 我们自己的「净降级」预测被真机否证。
@@ -181,7 +301,7 @@ SELinux、HKIP（Huawei Kernel Integrity Protection）、KASLR、`perf_event_par
 4. **init 域 exec 自备 ELF 判死（D-46）**：可写标签 ∩ 可执行标签 = ∅；`memfd` 落在 `init_tmpfs`，init 对它无 `execute` ⇒ 换载体不可能翻盘。
    唯一剩下的链是 `adbd→shell` 域转换（**未测**）。
 
-## 7e. 2026-12-13 更新：exec 面收口 —— 策略说可以，内核说 13
+### 2.11 2026-12-13 更新：exec 面收口 —— 策略说可以，内核说 13
 
 先说工程面（诚实记录）：以前上机二进制只活在 `/tmp`，重启就没了。现在重建脚本能复现出与 12-03 上机件**逐字节一致**的产物（md5 `e2204730…`，两次独立重建同 md5），另加旋钮覆盖检查器（带 `--selftest`）：
 P8 的 7 个旋钮 7/7 在库、**12-09 exec 轴的 5–13 个旋钮不在任何 patch 里** ⇒ 当时不可重建；
@@ -200,29 +320,52 @@ P8 的 7 个旋钮 7/7 在库、**12-09 exec 轴的 5–13 个旋钮不在任何
 ② `/sys/fs/selinux/class/*/perms/*` 印的是 **1 基**值、`allowed` 位图用 **0 基**位号（位号 = 值 − 1）；
 ③ 部署脚本内部用裸 `adb`（默认端口）与固定端口抢 usbfs 接口 ⇒ **`adb reboot` 静默丢失、clean boot 没发生**，脚本仍按未重启继续跑。
 
-## 8. 现在到哪、下一步
+### 2.12 2026-12-15 ~ 12-19 更新（进度 6）：C1 全局 permissive + 假 fops 任意内核读
 
-**路线 C 状态（2026-12-13）**：机制、写/读原语、终点几何、能力面全部闭合；MAC 面 7/7 判死；进程面的 fork / exec 两条也已定性（fork 不是 uid0 特有、exec 一侧在策略外）。收益已达这套策略的天花板。
-**持久解锁**：软件侧最后一条（短接 → BD 工厂 BL）已于 2026-12-01 现场关闭 ⇒ 只剩外部条件（官方解锁码 / 官方售后），不再排期。
+> 这一段把 4.2 线的「MAC 面 7/7 判死」之后重新打开的两个新面做成了：
+> **窗口内全局 permissive** 与 **单 boot 进程内任意内核读**。
 
-仍开着、但都**未排期**的候选（按价值排序，判据都已写死）：
+| 项 | 读数 |
+|---|---|
+| C1 全局 permissive（12-15 `PERMISSIVE-OK`） | 把 `selinux_state+8` 的 8 B 指针改指到只读保护池页的 `+1` 字节（首字节 bit0=0）⇒ `security_compute_av` 直接返回 `allowed=~0`；判据：写前 `open("/sys/fs/selinux/policy")`=13（历史基线）、写后 `fd=5 errno=0`，随后还原原值；两轮 **35 boot / 7 hit**；零块设备写、`flash.locked=1` 不变 |
+| C1 四条硬教训 | ① fake-mm 的 `/proc/self/mem`（GUP）碰镜像映射 `.bss` 会卡死（R 态、stime 狂涨）；② 必须走线性映射别名，真实物理基实测 `0x80000`（64 KiB 对齐），不是 profile 假设值；③ 物理基扫描可行且安全（未映射页 read 快速失败，不 spin；64 KiB 步长第 9 个候选命中）；④ 判据 tuple 必须在写后首次评估（写前先 open 会把 deny 进 AVC 缓存） |
+| P8 alias 假 fops 任意内核读（12-16 `ALIAS-READ-OK`） | 假 `file_operations` 表放进页表别名页（`SELFPAGE2` 载体的页内 `0x100`），KCFI 接受假表（r1 写 `ptmx_cdev->ops` 后 ioctl 真进 `tty_ioctl+0x2c` panic 即证）；r5：`ASHMEM_SET_NAME` 覆写 `configfs_buffer->page` 后 `pread` 读出 `init_task.comm="swapper/0"` ⇒ 单 boot 进程内任意内核读（未开假 mm） |
+| 12-19 离线复核 | core_pattern / modprobe_path / uevent_helper 全族判死（`CONFIG_STATIC_USERMODEHELPER=y` + 空串，机器码硬写空串）；R4 `load_policy` 离线可产出 policy.new，但 `selinux_policy_commit` 首载会写 `state+8` 指向地址并封只读页 ⇒ permissive 态会 EL1 permission fault panic（规避：load 前先还原 `state+8` 为 `prot`，依赖 permissive 期缓存的 AVC 节点；未上机）；C2 候选 `simple_attr_write` + `debugfs_u64_set/get` 同时给 8B 内核读写（未上机） |
+| 两条「必崩」归因纠正 | 旧口径「fork 崩 `copy_mnt_ns+0x2c`、换域前 exec 后 `vvar_fault+0x30` NULL deref」是**读原语附带写** `*(value+8)=target` 自伤：读 `task->files`（`task+0x830`）时把 `task+0x838` = `task->nsproxy` 写成了 uuid `.data` 槽地址 `df` ⇒ `nsproxy->time_ns=*(df+0x30)=0`、`copy_mnt_ns` 把 `.text` 地址当 `mnt_namespace` 做 refcount++ 撞写保护。只要 `task+0x838` 保持合法（普通进程=`&init_nsproxy`），两道崩都不应出现；`ELS_NSRESTORE=1` patch 已备，未上机（2.0 线则用新路线直接得到 fork/exec 成功） |
+| 12-19 上机 | perm-probe-v2：**16 boot / 0 hit**（adb-lost 10、exited 6，pstore 无 panic 签名，最深到 `selfpage2 W1b`）；未到 permissive 门口，能力扫/fork/exec/R4/C2 判据未取到；随后停止上机、设备干净重启（`bootreason=reboot`、电量 99%、无残留） |
+| 命中率只读调查 | 35/7=20% 是多段链乘积（单轮 17 次 route 写），非单一硬币；真随机源 = sigreturn route 的 stamp 循环与 5 ms 后消费 walk 重叠，撞上即 `rt_mutex BUG_ON` → panic；perf 票数无区分度、slide 455/455 稳定；多数 C1 miss 是确定性错误（物理基常量选错、fake-mm 读 `.bss`）或未判无日志，不是单一 route BUG |
 
-1. **P8 第 3 段**：假 fops 的 `read`/`write` 槽做成常驻内核读写（落点已成立、页身份已验、旋钮 7/7 可重建）——这是唯一能把「窗口上机」与「fork 不可用」两件事一起解封的单点。
-2. **toolbox 一跳 EACCES 的确切出口**：HKIP / 厂商 `bprm` 钩子的离线审计（缺厂商源码，目前只剩实机观测面）。
-3. **可靠性**：路由命中率 ~1/3，miss 签名统一在换域前的 `rt_mutex_adjust_prio_chain+0x14dc` ⇒ 提高成功率才是「日常可用」的前提。
-4. **adbd→shell 链**：唯一一条 `exec → shell` 域转换（未测，且 §7e 的 vvar 崩是它的负面前提）。
+### 2.13 4.2 线现状（截至 2026-12-19）
 
-不排：新 CVE 线（现有 16 条候选都不给 CFI 合法的任意调用）、域扩张上机（纸面权限、拿不到命令面）、持久化（无软件路径）。
-设备当前状态：出厂零售 4.2.0.121，可正常开机，BL 仍 locked；所有实验都从这个「已知好状态」回滚。
+**4.2 线（2026-12-19 收口）**：机制、写/读原语、窗口能力面、permissive 与 alias 任意读均已闭合；
+MAC 面 7/7 旧候选判死不变（C1 是新的候选面）。12-19 perm-probe-v2 16 boot / 0 hit 后**停止 4.2 上机**；
+设备随后升级到 HarmonyOS 2.0.0.166 → 2.0.0.280，主线转 2.0 线。4.2-only 产物属 5.10.43 专属离线基线，
+回 4.2 需整包回刷 4.2.0.121（回滚包在私有仓）。
 
-## 9. 相关
+**持久解锁**：软件侧最后一条（短接 → BD 工厂 BL）已于 2026-12-01 现场关闭 ⇒ 只剩外部条件
+（官方解锁码 / 官方售后），不再排期。
 
+**若将来重回 4.2 线仍开的候选**（均未排期）：nsproxy 还原后 fork/exec 验证、R4 规避序列、
+permissive 之后各权限面逐条复测、命中率/route 随机性。**注：这些问题在 2.0 线已用新路线直接绕开并取得成功。**
+不排：新 CVE 线（现有候选不给 CFI 合法任意调用）、域扩张上机（纸面权限、拿不到命令面）、持久化（无软件路径）。
+
+**历史窗口提示**：2026-12-16 起设备在 EMUI 10.1/11 降级态出现系统内 USB/adb 零枚举；升到 HarmonyOS 2.0.0.166
+后立刻恢复枚举（降级解锁 BL 路线阶段性放弃，非机制判死）。该段作为 2.0 线的入口背景，详见私有证据。
+
+## 3. 相关链接与发布记录
+
+- 本仓库（公开复盘与证据索引）：<https://github.com/xiaquwan1001/P40pro-ghostlock>
 - 同一台设备上的刷机 / 救砖工具线（Linux 下的 GUI + CLI + MCP 刷写工具，含这次实验用的 fastboot 引擎）：
   <https://github.com/xiaquwan1001/kirin-tool-linux-refresh>
-- 酷安帖（进度分享版）：<https://www.coolapk.com/feed/75225799>；2026-11-25 更新帖：<https://www.coolapk.com/feed/75262475>；
-  2026-12-09 进度 4：<https://www.coolapk.com/feed/75516434>；2026-12-13 进度 5（exec 面收口）：<https://www.coolapk.com/feed/75605809>。
+- 酷安帖：
+  - 进度分享版：<https://www.coolapk.com/feed/75225799>
+  - 2026-11-25 更新（生命周期 + 内核面逐个判死）：<https://www.coolapk.com/feed/75262475>
+  - 2026-12-09 进度 4：<https://www.coolapk.com/feed/75516434>
+  - 2026-12-13 进度 5（exec 面收口）：<https://www.coolapk.com/feed/75605809>
+  - 2026-12-19 进度 6（C1 permissive + 假 fops 任意读）：<https://www.coolapk.com/feed/75633840>
+  - 2026-12-26 2.0.0.280 非持久 root 新路线与成果：（发布后回填）
 
-## 10. 免责与边界
+## 4. 免责与边界
 
 - 只在**自己持有的设备**上做，只读取证；不刷 `oeminfo`/`nvme`/`persist`/`modem_secure` 这类不可逆分区；
   每次实验后回滚到可正常开机的零售系统。
