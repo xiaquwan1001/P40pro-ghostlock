@@ -363,7 +363,7 @@ permissive 之后各权限面逐条复测、命中率/route 随机性。**注：
   - 2026-12-09 进度 4：<https://www.coolapk.com/feed/75516434>
   - 2026-12-13 进度 5（exec 面收口）：<https://www.coolapk.com/feed/75605809>
   - 2026-12-19 进度 6（C1 permissive + 假 fops 任意读）：<https://www.coolapk.com/feed/75633840>
-  - 2026-12-26 2.0.0.280 非持久 root 新路线与成果：（发布后回填）
+  - 2026-12-26 2.0.0.280 非持久 root 新路线与成果：<https://www.coolapk.com/feed/75805708>
 
 ## 4. 免责与边界
 
