@@ -9,8 +9,9 @@
 > 16/18（88.9%）；round20 实测 **23/23 success、0 panic**，`GHOST_CLEAN_REBOOT=1` 自动 clean reboot 4/4 PASS、
 > capture `hit=0` 0/6；round21 用受控强制 skip 注入验证 retry-on-skip 三例全 PASS（0 panic）。
 > **round22–28 稳定性/回归与诊断（2026-12-27 ~ 12-29）**：故障注入套件 S1–S8 8/8 PASS（0 panic）；
-> 100 次 stress 样本 **92/100（92.0%）**，2 例 `cred.c:618` panic 自愈；`cred_oracle` + keyprep 修复后
+> 100 次 stress 样本（旧版 r22 二进制）**92/100（92.0%）**，2 例 `cred.c:618` panic 自愈；`cred_oracle` + keyprep 修复后
 > 新二进制样本无 cred618；cgroup 迁移抗 adbd 重启（ghost 迁 `/acct/uid_0`）成立并落地为自动步骤，
+> 方案 A″ 单 boot 把 permissive 窗口从 2 个 type 扩到 384 个 type（777..1160）；
 > clean baseline 30 样本 **29/30**、10 样本 **9/10**，soak **30+30+60 min** 三场全 PASS（0 离线/0 panic）；
 > 生命周期收尾改为默认 clean reboot（clear 失败回落 sys_reboot）；`capture hit=0` 归因为 Mode A（nice 状态机，
 > Fix-1 修复：注入 1/1 + clean **10/10**）与 Mode B（reader 被抢占，无确定性修法，保持 fail-closed）；
@@ -145,8 +146,8 @@
 
 - 任意 8B 读写 / fake fops 扩展（280 离线标定：结构与旧式 CFI_CLANG 链成立，但**载体页 slide 时序**未解——
   已知页 S 在 spray 时内容冻结、slide 之后才泄出，ION alias 0/300+ 命中；写升级排读链之后）；
-- `permissive_map` 扩全 type（280 共 2775 type，单 `ebitmap_node` 上限 384 位 ⇒ 全 type 需 8 节点，
-  现有 W1/next 链与页内空间不支持，不是低成本扩展）；
+- `permissive_map` 扩全 type（280 共 2775 type，单 `ebitmap_node` 上限 384 位 ⇒ 全 type 需 8 节点 +
+  可写载体，socket 载体不可达、ION B1 负结果 ⇒ 不做；round24 已用单节点把窗口扩到 384 个 type 777..1160）；
 - selinuxfs `load` 写（未排期，不建议短期写）；
 - root-active 下避免 pid=0 被外部杀 / 稳定 clean reboot（round20 的 `GHOST_CLEAN_REBOOT=1` 已实测 4/4 自动重启）；
 - retry-on-skip 已用受控 `GHOST_FORCE_SKIP_AT` 注入验证（round21 三例 PASS），自然 delay-skip 正样本仍待更长采样；
@@ -169,11 +170,11 @@
 |---|---|
 | round22 | 故障注入（fault-injection）套件 S1–S8 **8/8 PASS、0 panic**（marker miss → holding、capture miss w0/w1、LOCK_BAD scan+guard、KS fail low/model/timeout）；S9（clear-map 失败 + holding + host reboot）为负结果：预期 idle-task panic 自愈；stress100 冒烟 5/5、soak 30 min PASS；只读 cgroup 探测 PASS（self/adbd 在 `/uid_0/pid_*`） |
 | round23 | 100 次 stress 全量：真正 success **92/100（92.0%）**（fail-rootphases 5、fail-no-broker 1、panic 2，两次同为 `cred.c:618 BUG_ON(task->cred != old)`，keyprep `keyctl JOIN_SESSION_KEYRING` 命中，自愈重启）；零写 access oracle P1–P23 全可解析且 allowed 与离线表一致；cgroup 迁移探测 PASS（`/dev/cpuset/top-app/cgroup.procs`）；USB 对抗 soak 复现 idle-task panic 自愈 |
-| round24 | 生命周期 D 方案 **4/4 PASS**（默认 clean reboot、clear 失败回落 `sys_reboot`、holding+host reboot 预期 panic 自愈、idle 5 s 自愈）；cgroup 迁移抗 adbd 重启 V-a/b/c PASS（ghost 迁 `/acct/uid_0/cgroup.procs`，USB 切 adbd 后存活 120 s、broker 通）；方案 A″ Step0+1 PASS（socket 载体 48 B，P1–P23 allowed/flags mismatch 0，覆盖 777..1160）；`cred_oracle` + keyprep 修复 S1/S2 PASS（强制 real_cred miss 走 `RT_CRED_FAIL`，无 cred618）；ION 方案 B B1 负结果，Go/No-Go = No-Go（H1 未证实） |
+| round24 | 生命周期 D 方案 **4/4 PASS**（默认 clean reboot、clear 失败回落 `sys_reboot`、holding+host reboot 预期 panic 自愈、idle 5 s 自愈）；cgroup 迁移抗 adbd 重启 V-a/b/c PASS（ghost 迁 `/acct/uid_0/cgroup.procs`，USB 切 adbd 后存活 120 s、broker 通）；方案 A″ Step0+1 PASS（socket 载体 48 B `maps=~0`，permissive 覆盖 777..1160 共 384 个 type，P1–P23 allowed/flags mismatch 0）；`cred_oracle` + keyprep 修复 S1/S2 PASS（强制 real_cred miss 走 `RT_CRED_FAIL`，无 cred618）；ION 方案 B B1 负结果，Go/No-Go = No-Go（H1 未证实） |
 | round25 | stress 基线 30 样本 **29/30（96.7%）**、0 panic，唯一失败为已知 `capture hit=0`；cgroup 迁移 10 样本 **10/10**；soak s1/s2（各 10 min + USB 对抗）2/2 PASS；Route D Stage 0 只读 gate FAIL（D1：dmesg 1 MB 环满、无 layout 行），Stage 1 按 fail-closed 未执行 |
 | round26 | clean 基线 10 样本 **9/10（90.0%）**、0 panic（唯一失败同型 `capture hit=0`；与 round25 基线分开计，不合并）；soak **30+30+60 min** 三场全 PASS（0 离线/0 扰动/0 panic、`migrate_cgroup=ok`）；timer A/B 直证「`svc usb setFunctions` → adbd 重启 → pre-root ghost 消失 / root-active idle-task panic 自愈」+ same-config no-op 对照；Stage 0 提前到 boot 后 ~28 s 仍 FAIL；ION B1 两次 SLOW（H1 未证实）；S9 闭环（预期 panic 自愈）；r22 旧版二进制 20 样本抽检 17/20 + 1 例 cred618（**旧版样本不与 r25/r24w 新样本混算**） |
 | round27 | `capture hit=0` 离线归因为两机制：**Mode A**（nice 按命令序号奇偶，延迟门 skip 不写 nice ⇒ 重试同 nice 早退、walk 未发生）与 **Mode B**（walk 已发生但 reader 采样瞬态漏采，~1/60 量级）；**Fix-1**（nice 状态机）注入 1/1 + clean **10/10 success**、0 panic；**M2 自迁移 cgroup** 2/2 有效样本 PASS（`[rt] migrate_cgroup verify=ok` 早于 FINAL，host 读 `3:cpuacct:/uid_0`）；D1b 只读探针 FAIL ⇒ Route D 封存不排期 |
-| round28 | 离线 capture 诊断行（`capture-miss none/no-walk/reader-miss` + `[cap] polls/cpu_us`）+ `g_phased` 死线程门控构建 r28（评审 PASS-with-notes、4 条 P2）；M2+Fix-1 合跑两批合计有效成功 **5/5**（1+4）、0 panic；r28 clean 诊断批补跑至 **20 样本 = 18/20 success（90.0%）**，2 例均为已知 `+0x140` stamp-loss panic（r28-07/19）；进入 capture 的 19 样本 `hit=1` **18/19**，miss none 18 / **reader-miss 1（r28-19，Mode B 直证：`polls=32,10 cpu_us=155,0`，reader 被抢占）** / no-walk 0；离线修 P2 F1/F2 精度构建 **r28b，尚未上机** |
+| round28 | 离线 capture 诊断行（`capture-miss none/no-walk/reader-miss` + `[cap] polls/cpu_us`）+ `g_phased` 死线程门控构建 r28（评审 PASS-with-notes、4 条 P2）；M2+Fix-1 合跑两批合计有效成功 **5/5**（1+4）、0 panic；r28 clean 诊断批补跑至 **20 样本 = 18/20 success（90.0%）**，2 例均为已知 `+0x140` stamp-loss panic；进入 capture 的 19 样本 `hit=1` **18/19**，miss none 18 / **reader-miss 1（Mode B 直证：`polls=32,10 cpu_us=155,0`，reader 被抢占）** / no-walk 0；离线修 P2 F1/F2 精度构建 **r28b，尚未上机** |
 
 **边界（round22–28 之后不变）**：仍为**非持久 root**、`flash.locked=1` 不变、零分区/块设备写；
 Mode B（reader 抢占导致的 `capture hit=0`）保持 **fail-closed**（`root_phases=13` → holding → 重启，无确定性修法）；
@@ -413,6 +414,7 @@ permissive 之后各权限面逐条复测、命中率/route 随机性。**注：
   - 2026-12-19 进度 6（C1 permissive + 假 fops 任意读）：<https://www.coolapk.com/feed/75633840>
   - 2026-12-26 2.0.0.280 非持久 root 新路线与成果：<https://www.coolapk.com/feed/75805708>
   - 2026-12-26 进度 8（稳定性收尾 round19–21：23/23 成功、clean reboot、retry-on-skip 强制验证）：<https://www.coolapk.com/feed/75817059>
+  - 2026-12-29 进度 9（round22–28 稳定性/回归/诊断：100 次 92%、soak 140 分钟、20 样本 18/20、Mode B 直证）：<https://www.coolapk.com/feed/75862747>
 
 ## 4. 免责与边界
 

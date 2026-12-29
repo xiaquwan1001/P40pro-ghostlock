@@ -152,6 +152,6 @@
 | `2026-12-29-round27-capture-fix-skip2`、`-clean10` | Fix-1（nice 状态机）修 Mode A：注入 `GHOST_FORCE_SKIP_AT=2` retry 后 `capture hit=1`；clean **10/10 success**、`hit=1` 10/10、0 panic、无 `retry capture` |
 | `2026-12-29-round27-d1b` | D1b 只读探针 FAIL（`old_us≈25.4 s`、`layout=0`、`NO_K`）⇒ 时机路线封存，Route D 不排期 |
 | `2026-12-29-round28-m2-fix1`、`-r2` | M2+Fix-1 合跑两批合计有效成功 **5/5**（1+4）：`migrate_cgroup verify=ok` 早于 `FINAL`、broker `T uid=0`、cleanexit `bootreason=reboot`、0 panic |
-| `2026-12-29-round28-clean-diag`、`-r2` | r28 clean 诊断批合并 **20 样本 = 18/20 success（90.0%）**，2 例已知 `+0x140` stamp-loss panic 自愈；进入 capture 的 19 样本 `hit=1` 18/19，`capture-miss` none 18 / **reader-miss 1（r28-19，Mode B 直证：`polls=32,10 cpu_us=155,0`，reader 被抢占）** / no-walk 0；`[cap] polls` 38 读数 min 10 / median 95.5 / max 223 |
+| `2026-12-29-round28-clean-diag`、`-r2` | r28 clean 诊断批合并 **20 样本 = 18/20 success（90.0%）**，2 例已知 `+0x140` stamp-loss panic 自愈；进入 capture 的 19 样本 `hit=1` 18/19，`capture-miss` none 18 / **reader-miss 1（Mode B 直证：`polls=32,10 cpu_us=155,0`，reader 被抢占）** / no-walk 0；`[cap] polls` 38 读数 min 10 / median 95.5 / max 223 |
 | `2026-12-29-round28-offline`、`2026-12-29-round28-p2-fix` | 离线：r28 加 capture 诊断行 + `g_phased` 死线程门控 + acquire/release（评审 PASS-with-notes）；P2 F1/F2 诊断精度修复构建 r28b（评审 PASS-with-notes，**尚未上机**） |
 | 离线调研（round20/21 前后） | A″ 全 type：280 共 2775 type、单 ebitmap_node 上限 384 位，全 type 需 8 节点且现有写原语/页空间不支持 ⇒ 降级；A′ 假 fops 任意读：结构+CFI 成立但载体页 slide 时序未解（ION alias 0/300+）；CVE-2022-42703 离线标定 No-Go（x86 stack attack 不可迁 arm64）；CVE 扫描无更稳替代 ⇒ GhostLock 仍基线 |
