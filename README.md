@@ -1,13 +1,22 @@
 # GhostLock (CVE-2026-43499) on Kirin 990 5G / Huawei P40 Pro — 非持久 root 移植复盘（4.2 / 2.0 双线）
 
 > 一个**非持久 root** 的内核提权移植记录：华为 P40 Pro（ELS-AN00，麒麟 990 5G）。
-> **最新主线（2026-12-25/26）**：HarmonyOS **2.0.0.280**（内核 4.14.116）实机**非持久 root 成功** ——
+> **最新主线（2026-12-29）**：HarmonyOS **2.0.0.280**（内核 4.14.116）实机**非持久 root 成功** ——
 > 移植 `xiaobright/ghostlock-hlk-al00` 的 GhostLock 4.14 全链，适配改动只有 7 个符号地址 +
 > `mm_struct` slab 几何；随后把能力面扩到 `/proc/1/mem`、块设备只读、`fork/exec` 子进程、
 > `setcon(adbd)`、mount namespace，并解决了 AVC 旧缓存、keyring ENOKEY、干净重启、pid=0 被杀 panic 等工程坑。
 > **round19–21 稳定性收尾**：慢 trigger 根因定位（S 页回收失败）后用 order-3 排空/ION 扩池把样本成功率推到
 > 16/18（88.9%）；round20 实测 **23/23 success、0 panic**，`GHOST_CLEAN_REBOOT=1` 自动 clean reboot 4/4 PASS、
 > capture `hit=0` 0/6；round21 用受控强制 skip 注入验证 retry-on-skip 三例全 PASS（0 panic）。
+> **round22–28 稳定性/回归与诊断（2026-12-27 ~ 12-29）**：故障注入套件 S1–S8 8/8 PASS（0 panic）；
+> 100 次 stress 样本 **92/100（92.0%）**，2 例 `cred.c:618` panic 自愈；`cred_oracle` + keyprep 修复后
+> 新二进制样本无 cred618；cgroup 迁移抗 adbd 重启（ghost 迁 `/acct/uid_0`）成立并落地为自动步骤，
+> clean baseline 30 样本 **29/30**、10 样本 **9/10**，soak **30+30+60 min** 三场全 PASS（0 离线/0 panic）；
+> 生命周期收尾改为默认 clean reboot（clear 失败回落 sys_reboot）；`capture hit=0` 归因为 Mode A（nice 状态机，
+> Fix-1 修复：注入 1/1 + clean **10/10**）与 Mode B（reader 被抢占，无确定性修法，保持 fail-closed）；
+> r28 诊断批合并 20 样本 **18/20 success**，`hit=1` 18/19，**Mode B 直证 1 例**（reader-miss）；
+> 离线 P2 诊断精度修复已构建 r28b（**尚未上机**）。Route D（1MB dmesg 环满）与 ION 方案 B 均未复活（封存）；
+> 已知 `+0x140` stamp-loss panic 与 Mode B 仍存在。
 > **4.2 线（内核 5.10.43）**：早前从零移植到窗口 PoC，随后在窗口内拿到**全局 permissive
 > （`PERMISSIVE-OK`）**与**假 fops 任意内核读（`ALIAS-READ-OK`）**；旧的 7 条 MAC 候选判死仍成立
 > （C1 走的是另一条候选面）。
@@ -40,7 +49,7 @@
 | 文档 / 证据 | 本文 §1；证据索引 `docs/evidence-index.md` H 节 | 本文 §2；证据索引 A–G 节 | — |
 
 > 设备当前在 HarmonyOS 2.0.0.280；回 4.2 需要整包回刷 4.2.0.121（回滚包在私有仓）。
-> 更新时间：2026-12-26。
+> 更新时间：2026-12-29。
 
 ---
 
@@ -153,6 +162,23 @@
 | round19 | **慢 trigger 根因 = S 页未被 payload 回收**（整页 diff：慢/落空 `dev=0 diffs=0`，成功 `diffs=18`）；`__free_one_page` 把页放空闲链表尾，Unmovable order3≈975 ⇒ 新增 `GHOST_DRAIN3=1100` 排空 + `ION64=800` 扩池；CPU2 下 16/18 成功（88.9%），成功链 `enter->ret` 15–44µs |
 | round20 | 默认 cleanexit 根因 = restorepid 后 HKIP `UID root escalation!` → 组退出打断辅助线程 futex cleanup → `+0x140` panic；新增 `GHOST_CLEAN_REBOOT=1`（T 仍 pid=0 时直接 `sys_reboot(RESTART)`）：4/4 自动重启，`bootreason=reboot`，pstore 完整 clean shutdown、crash 0 命中；capture 锁页首化使 `MSG_PEEK` 1432B→24B，hit=1 23/23；全轮 **23/23 success、0 panic、0 LOCK_BAD** |
 | round21 | 新增测试旋钮 `GHOST_FORCE_SKIP_AT=N`（触发线程第 N 次触发直接返回 -777，不进 `sched_setattr`）验证 retry-on-skip：marker 正例 retry 成功、W1 `pw_stamp_trig` helper 正例 retry 成功、`GHOST_TRIG_RETRY=0` 负例安全失败（`root_phases=11` holding），三例 **3/3 PASS、0 panic** |
+
+### 1.7 2026-12-27 ~ 12-29 稳定性/回归与诊断（round22–28）
+
+| 轮次 | 关键结果 |
+|---|---|
+| round22 | 故障注入（fault-injection）套件 S1–S8 **8/8 PASS、0 panic**（marker miss → holding、capture miss w0/w1、LOCK_BAD scan+guard、KS fail low/model/timeout）；S9（clear-map 失败 + holding + host reboot）为负结果：预期 idle-task panic 自愈；stress100 冒烟 5/5、soak 30 min PASS；只读 cgroup 探测 PASS（self/adbd 在 `/uid_0/pid_*`） |
+| round23 | 100 次 stress 全量：真正 success **92/100（92.0%）**（fail-rootphases 5、fail-no-broker 1、panic 2，两次同为 `cred.c:618 BUG_ON(task->cred != old)`，keyprep `keyctl JOIN_SESSION_KEYRING` 命中，自愈重启）；零写 access oracle P1–P23 全可解析且 allowed 与离线表一致；cgroup 迁移探测 PASS（`/dev/cpuset/top-app/cgroup.procs`）；USB 对抗 soak 复现 idle-task panic 自愈 |
+| round24 | 生命周期 D 方案 **4/4 PASS**（默认 clean reboot、clear 失败回落 `sys_reboot`、holding+host reboot 预期 panic 自愈、idle 5 s 自愈）；cgroup 迁移抗 adbd 重启 V-a/b/c PASS（ghost 迁 `/acct/uid_0/cgroup.procs`，USB 切 adbd 后存活 120 s、broker 通）；方案 A″ Step0+1 PASS（socket 载体 48 B，P1–P23 allowed/flags mismatch 0，覆盖 777..1160）；`cred_oracle` + keyprep 修复 S1/S2 PASS（强制 real_cred miss 走 `RT_CRED_FAIL`，无 cred618）；ION 方案 B B1 负结果，Go/No-Go = No-Go（H1 未证实） |
+| round25 | stress 基线 30 样本 **29/30（96.7%）**、0 panic，唯一失败为已知 `capture hit=0`；cgroup 迁移 10 样本 **10/10**；soak s1/s2（各 10 min + USB 对抗）2/2 PASS；Route D Stage 0 只读 gate FAIL（D1：dmesg 1 MB 环满、无 layout 行），Stage 1 按 fail-closed 未执行 |
+| round26 | clean 基线 10 样本 **9/10（90.0%）**、0 panic（唯一失败同型 `capture hit=0`；与 round25 基线分开计，不合并）；soak **30+30+60 min** 三场全 PASS（0 离线/0 扰动/0 panic、`migrate_cgroup=ok`）；timer A/B 直证「`svc usb setFunctions` → adbd 重启 → pre-root ghost 消失 / root-active idle-task panic 自愈」+ same-config no-op 对照；Stage 0 提前到 boot 后 ~28 s 仍 FAIL；ION B1 两次 SLOW（H1 未证实）；S9 闭环（预期 panic 自愈）；r22 旧版二进制 20 样本抽检 17/20 + 1 例 cred618（**旧版样本不与 r25/r24w 新样本混算**） |
+| round27 | `capture hit=0` 离线归因为两机制：**Mode A**（nice 按命令序号奇偶，延迟门 skip 不写 nice ⇒ 重试同 nice 早退、walk 未发生）与 **Mode B**（walk 已发生但 reader 采样瞬态漏采，~1/60 量级）；**Fix-1**（nice 状态机）注入 1/1 + clean **10/10 success**、0 panic；**M2 自迁移 cgroup** 2/2 有效样本 PASS（`[rt] migrate_cgroup verify=ok` 早于 FINAL，host 读 `3:cpuacct:/uid_0`）；D1b 只读探针 FAIL ⇒ Route D 封存不排期 |
+| round28 | 离线 capture 诊断行（`capture-miss none/no-walk/reader-miss` + `[cap] polls/cpu_us`）+ `g_phased` 死线程门控构建 r28（评审 PASS-with-notes、4 条 P2）；M2+Fix-1 合跑两批合计有效成功 **5/5**（1+4）、0 panic；r28 clean 诊断批补跑至 **20 样本 = 18/20 success（90.0%）**，2 例均为已知 `+0x140` stamp-loss panic（r28-07/19）；进入 capture 的 19 样本 `hit=1` **18/19**，miss none 18 / **reader-miss 1（r28-19，Mode B 直证：`polls=32,10 cpu_us=155,0`，reader 被抢占）** / no-walk 0；离线修 P2 F1/F2 精度构建 **r28b，尚未上机** |
+
+**边界（round22–28 之后不变）**：仍为**非持久 root**、`flash.locked=1` 不变、零分区/块设备写；
+Mode B（reader 抢占导致的 `capture hit=0`）保持 **fail-closed**（`root_phases=13` → holding → 重启，无确定性修法）；
+Route D 与 ION 方案 B 均封存（Route D 依赖 1 MB dmesg ring 留存窗口，ION B1 未进 marker 写回）；
+已知 `rt_mutex_adjust_prio_chain+0x140` stamp-loss panic 仍存在（round28 20 样本中 2 例，均自愈重启、不变量 PASS）。
 
 离线调研结论（2026-12-26，详见私有仓报告）：CVE-2022-42703（anon_vma UAF）在 280 未修且 shell 可达，但
 Project Zero「stack attack」绑定 x86 固定栈/ptrace/prefetch，arm64 4.14 无等价原语且无 MADV_PAGEOUT/KASAN ⇒

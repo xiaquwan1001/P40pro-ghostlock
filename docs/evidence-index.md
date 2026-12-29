@@ -104,7 +104,7 @@
 | `2026-12-19-permprobe-v2` | perm-probe-v2 上机 16 boot / 0 hit（adb-lost 10、exited 6，pstore 无 panic 签名），未到 permissive 门口；随后停 4.2 上机 |
 | `2026-12-20-harmony2-direct` | 2.0.0.166 系统内零写只读直证：config/policy props；`STATIC_USERMODEHELPER` 未编、HKIP 项、policyvers 29.0 |
 
-## H. 2.0 线：HarmonyOS 2.0.0.280 非持久 root（2026-12-25 ~ 12-26）
+## H. 2.0 线：HarmonyOS 2.0.0.280 非持久 root（2026-12-25 ~ 12-29）
 
 | 证据目录 | 一句话结论 |
 |---|---|
@@ -123,4 +123,35 @@
 | `2026-12-26-round19` | **慢 trigger 根因 = S 页未回收**（整页 diff：慢/落空 `diffs=0`，成功 `diffs=18`）；`GHOST_DRAIN3=1100`+`ION64=800` 排空 Unmovable 空闲链表；CPU2 下 16/18 成功（88.9%），成功链 `enter->ret` 15–44µs |
 | `2026-12-26-round20` | **23/23 success、0 panic、0 LOCK_BAD、0 adb-offline**；`GHOST_CLEAN_REBOOT=1` 4/4 自动 clean reboot（`bootreason=reboot`、pstore 完整 clean shutdown、crash 0 命中、无 restorepid/exit_group）；capture 锁页首化 `MSG_PEEK` 1432B→24B，hit=1 23/23；round19 基线二进制未覆盖 |
 | `2026-12-26-round21` | 受控强制 skip 注入 `GHOST_FORCE_SKIP_AT=N` 验证 retry-on-skip：marker 正例 retry 成功、W1 helper `pw_stamp_trig` 正例 retry 成功、`GHOST_TRIG_RETRY=0` 负例安全失败（`root_phases=11`），三例 3/3 PASS、0 panic |
+| `2026-12-27-round22-*` | 故障注入套件 S1–S8 **8/8 PASS、0 panic**（marker/capture miss、LOCK_BAD、KS fail low/model/timeout）；S9（clear-map 失败 + holding + host reboot）预期 idle-task panic 自愈；stress100 冒烟 5/5；soak 30 min PASS；只读 cgroup 探测 PASS |
+| `2026-12-27-round23-T2-1` | 零写 `/sys/fs/selinux/access` oracle P1–P23 全部可解析，allowed 与离线表逐字一致 |
+| `2026-12-27-round23-T2-2` | ION 载体标定：载体 HIT（`alloc64=1`、`slot0==S`），但 walk `WALK_UNKNOWN`（未产生 owner 写入）⇒ 面向方案 B 的负结果 |
+| `2026-12-27-round23-T3-4` | root broker 可写 `/dev/cpuset/top-app/cgroup.procs` 迁移进程并生效（`/` → `/top-app`），0 panic |
+| `2026-12-27-round23-T4-5` | USB 对抗 soak：扰动杀 adbd-cgroup ghost ⇒ idle-task panic 自愈（bootreason=abnormal，不变量 PASS） |
+| `2026-12-27-round23-T4-2` | stress100 全量 100 次：真正 success **92/100（92.0%）**（fail-rootphases 5、fail-no-broker 1、panic 2）；2 例 panic 同为 `cred.c:618 BUG_ON(task->cred != old)`（keyprep `keyctl JOIN_SESSION_KEYRING` 命中，自愈重启） |
+| `2026-12-27-round24-D` | 生命周期 D 方案 4/4 PASS：默认 1 s clean reboot、clear 失败回落 `sys_reboot`、holding+host reboot 预期 panic 自愈、idle 5 s 自愈；均不变量 PASS |
+| `2026-12-27-round24-T3-4` | cgroup 迁移抗 adbd 重启 V-a/b/c 全 PASS：ghost 迁 `/acct/uid_0/cgroup.procs` 后 USB 切 adbd、ghost 存活、broker 通、120 s 稳定、0 panic |
+| `2026-12-27-round24-A` | 方案 A″ Step0+1 PASS：socket 载体 48 B `maps=~0`，P1–P23 allowed/flags mismatch 全 0（覆盖 777..1160），clean reboot 后 P1 flags=0 |
+| `2026-12-27-round24-ION` | 方案 B 前置 B1 负结果：`merged alloc64=1` 与 `payload_scan ok` 成功，但 marker 写回无命中（trigger SLOW 安全中止）⇒ Go/No-Go = **No-Go**（H1 未证实） |
+| `2026-12-27-round24-W1` | `cred_oracle` + keyprep 修复 S1/S2 全 PASS：正向 `CRED_ORACLE ok`+`FINAL uid=0 gid=0`；强制 real_cred miss ⇒ `RT_CRED_FAIL` holding、无 keyprep/keyctl、无 cred618 |
+| `2026-12-28-round25-stress` | 新二进制基线 30 样本 **29/30（96.7%）**、0 panic（唯一失败 `capture hit=0`）；cgroup 迁移 10 样本 **10/10**；`write_miss=0`、`cred_oracle_fail=0` |
+| `2026-12-28-round25-soak` | soak s1/s2（各 10 min + USB 对抗）**2/2 PASS**：心跳 9/9 ok、`offline_events=0`、`session_lost=0`、`migrate result=ok`、clean reboot |
+| `2026-12-28-round25-fopsstage0` | Route D Stage 0 只读 gate **FAIL（D1）**：dmesg 1 MB 环满仍无 layout 行（D2 `/proc/iomem`、D3 pagemap 均 PASS）⇒ Stage 1 按 fail-closed 未执行 |
+| `2026-12-28-round26-clean-soak-s1`、`s2-attempt2`、`2026-12-29-round26-clean-soak-s3-60m-attempt2` | clean soak **30+30+60 min** 三场全 PASS：0 离线/0 扰动/0 panic、boot_id 不变、`migrate_cgroup=ok`、clean reboot；S3 60 min 心跳 59/59 |
+| `2026-12-29-round26-clean-baseline-10` | 新二进制 clean 基线 10 样本 **9/10（90.0%）**、0 panic，唯一失败仍为 `capture hit=0`（code 13 `RT_FAIL capture`）；`write_miss=0`、`cred_oracle_fail=0` |
+| `2026-12-29-round26-m3-timer-ab-r2` | timer A/B 因果链直证：A 型（pre-root）`svc usb setFunctions rndis,adb` → adbd 重启 → ghost 消失、0 panic；B 型（root 后）⇒ idle-task panic 自愈（bootreason=abnormal） |
+| `2026-12-28-round26-stage0-d1` | Stage 0 提前到 boot 后 ~28 s launch 仍 FAIL（dmesg 环已满、`layout=0`）；Route D 未复活 |
+| `2026-12-28-round26-ion-b1`、`2026-12-29-round26-ion-b1-attempt2` | ION B1 两次均 SLOW（`enter->ret` 120/145 ms 远超 4 ms 门限）⇒ 未到 marker 写回，**H1 未证实**、未进方案 B |
+| `2026-12-29-round26-ionfull-clean1` | ionfull 一次未进入 walk（泄漏页 S 位于 order-4 上半，前置对齐闸门放弃 EXIT=9）⇒ 未判定，不再服务可行路线 |
+| `2026-12-29-round26-s9-closure` | S9（clear-map 失败 + holding + host reboot）闭环：设备侧 `ghost_out` 补齐，host reboot → idle-task panic 自愈，不变量 PASS |
+| `2026-12-29-round26-t42-clean20` | r22 旧版二进制（无 `cred_oracle` 闸门）20 样本抽检：success 17/20、fail-rootphases 2、panic-cred618 1；旧版样本不与 r25/r24w 新样本混算 |
+| `2026-12-29-round26-r19-clean4` | round19 抽检 6 样本：4/4 success（`dev=1 diffs=18`、trigger 23–36 µs），2 例真 baseline 失败复现旧根因（leak REJECT / 慢 abort `diffs=0`） |
+| `2026-12-29-round26-r14-control4` | timer inactive 下 r14 对照 4 样本：1 success + 3 慢 trigger 安全 abort、0 panic ⇒ 历史 timeout 归因 timer 杀进程 |
+| `2026-12-29-round26-r16-noop` | same-config no-op 对照：预切 `rndis,adb` 后重复 `svc usb setFunctions rndis,adb` 2 次，adbd pid 不变、ghost 存活、broker `T uid=0`、0 panic |
+| `2026-12-29-round27-m2-1`~`m2-3` | M2 自迁移 cgroup PASS（2/2 有效样本）：`CRED_ORACLE ok` → churn → `[rt] migrate_cgroup verify=ok` 早于 `FINAL`，host 读 `3:cpuacct:/uid_0`，broker 通、clean reboot |
+| `2026-12-29-round27-capture-fix-skip2`、`-clean10` | Fix-1（nice 状态机）修 Mode A：注入 `GHOST_FORCE_SKIP_AT=2` retry 后 `capture hit=1`；clean **10/10 success**、`hit=1` 10/10、0 panic、无 `retry capture` |
+| `2026-12-29-round27-d1b` | D1b 只读探针 FAIL（`old_us≈25.4 s`、`layout=0`、`NO_K`）⇒ 时机路线封存，Route D 不排期 |
+| `2026-12-29-round28-m2-fix1`、`-r2` | M2+Fix-1 合跑两批合计有效成功 **5/5**（1+4）：`migrate_cgroup verify=ok` 早于 `FINAL`、broker `T uid=0`、cleanexit `bootreason=reboot`、0 panic |
+| `2026-12-29-round28-clean-diag`、`-r2` | r28 clean 诊断批合并 **20 样本 = 18/20 success（90.0%）**，2 例已知 `+0x140` stamp-loss panic 自愈；进入 capture 的 19 样本 `hit=1` 18/19，`capture-miss` none 18 / **reader-miss 1（r28-19，Mode B 直证：`polls=32,10 cpu_us=155,0`，reader 被抢占）** / no-walk 0；`[cap] polls` 38 读数 min 10 / median 95.5 / max 223 |
+| `2026-12-29-round28-offline`、`2026-12-29-round28-p2-fix` | 离线：r28 加 capture 诊断行 + `g_phased` 死线程门控 + acquire/release（评审 PASS-with-notes）；P2 F1/F2 诊断精度修复构建 r28b（评审 PASS-with-notes，**尚未上机**） |
 | 离线调研（round20/21 前后） | A″ 全 type：280 共 2775 type、单 ebitmap_node 上限 384 位，全 type 需 8 节点且现有写原语/页空间不支持 ⇒ 降级；A′ 假 fops 任意读：结构+CFI 成立但载体页 slide 时序未解（ION alias 0/300+）；CVE-2022-42703 离线标定 No-Go（x86 stack attack 不可迁 arm64）；CVE 扫描无更稳替代 ⇒ GhostLock 仍基线 |
