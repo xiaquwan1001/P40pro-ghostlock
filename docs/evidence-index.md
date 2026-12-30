@@ -104,7 +104,7 @@
 | `2026-12-19-permprobe-v2` | perm-probe-v2 上机 16 boot / 0 hit（adb-lost 10、exited 6，pstore 无 panic 签名），未到 permissive 门口；随后停 4.2 上机 |
 | `2026-12-20-harmony2-direct` | 2.0.0.166 系统内零写只读直证：config/policy props；`STATIC_USERMODEHELPER` 未编、HKIP 项、policyvers 29.0 |
 
-## H. 2.0 线：HarmonyOS 2.0.0.280 非持久 root（2026-12-25 ~ 12-29）
+## H. 2.0 线：HarmonyOS 2.0.0.280 非持久 root（2026-12-25 ~ 12-30）
 
 | 证据目录 | 一句话结论 |
 |---|---|
@@ -154,4 +154,9 @@
 | `2026-12-29-round28-m2-fix1`、`-r2` | M2+Fix-1 合跑两批合计有效成功 **5/5**（1+4）：`migrate_cgroup verify=ok` 早于 `FINAL`、broker `T uid=0`、cleanexit `bootreason=reboot`、0 panic |
 | `2026-12-29-round28-clean-diag`、`-r2` | r28 clean 诊断批合并 **20 样本 = 18/20 success（90.0%）**，2 例已知 `+0x140` stamp-loss panic 自愈；进入 capture 的 19 样本 `hit=1` 18/19，`capture-miss` none 18 / **reader-miss 1（Mode B 直证：`polls=32,10 cpu_us=155,0`，reader 被抢占）** / no-walk 0；`[cap] polls` 38 读数 min 10 / median 95.5 / max 223 |
 | `2026-12-29-round28-offline`、`2026-12-29-round28-p2-fix` | 离线：r28 加 capture 诊断行 + `g_phased` 死线程门控 + acquire/release（评审 PASS-with-notes）；P2 F1/F2 诊断精度修复构建 r28b（评审 PASS-with-notes，**尚未上机**） |
+| `2026-12-29-round29-r28b-confirm` | r28b 上机确认 2/2 success、0 panic；`hit=1`/`capture-miss none` 2/2、`polls/cpu_us` 无 0 |
+| `2026-12-30-round30-r28b-m2` | r28b + M2 自迁移 clean 基线 **20 样本 = 18/20（90.0%）**；M2 `verify=ok` 18/18 早于 FINAL；`hit=1` 19/19；1 例 `+0x140` rtmutex 自愈 panic、1 例慢 trigger code31 安全失败 |
+| `2026-12-30-round30-clean-soak-60m` | 60 min clean soak 完整通过：心跳 59/59、0 离线、pstore clean、`boot_id` 不变；screen×2/USB×1 扰动下 adbd 重启后 ghost 存活 |
+| `2026-12-30-round31-offline`、`2026-12-30-round31-abort-reboot` | safe-abort→clean reboot（`r31`）：离线评审 PASS-with-notes；注入 boot PASS（code31 → clean reboot `bootreason=reboot`、pstore clean；code13 → `-EPERM` fail-closed holding） |
+| `2026-12-30-round32-r31-clean` | `r31` clean 回归 **20 样本 = 17/20（85.0%）**；3 例均为已知类（rtmutex 1、Mode B code13 1、慢 trigger code11 1）；`hit=1` 17/18、`bad-G` 0、M2 `verify=ok` 17/17 |
 | 离线调研（round20/21 前后） | A″ 全 type：280 共 2775 type、单 ebitmap_node 上限 384 位，全 type 需 8 节点且现有写原语/页空间不支持 ⇒ 降级；A′ 假 fops 任意读：结构+CFI 成立但载体页 slide 时序未解（ION alias 0/300+）；CVE-2022-42703 离线标定 No-Go（x86 stack attack 不可迁 arm64）；CVE 扫描无更稳替代 ⇒ GhostLock 仍基线 |

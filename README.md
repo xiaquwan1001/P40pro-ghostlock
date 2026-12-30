@@ -1,7 +1,7 @@
 # GhostLock (CVE-2026-43499) on Kirin 990 5G / Huawei P40 Pro — 非持久 root 移植复盘（4.2 / 2.0 双线）
 
 > 一个**非持久 root** 的内核提权移植记录：华为 P40 Pro（ELS-AN00，麒麟 990 5G）。
-> **最新主线（2026-12-29）**：HarmonyOS **2.0.0.280**（内核 4.14.116）实机**非持久 root 成功** ——
+> **最新主线（2026-12-30）**：HarmonyOS **2.0.0.280**（内核 4.14.116）实机**非持久 root 成功** ——
 > 移植 `xiaobright/ghostlock-hlk-al00` 的 GhostLock 4.14 全链，适配改动只有 7 个符号地址 +
 > `mm_struct` slab 几何；随后把能力面扩到 `/proc/1/mem`、块设备只读、`fork/exec` 子进程、
 > `setcon(adbd)`、mount namespace，并解决了 AVC 旧缓存、keyring ENOKEY、干净重启、pid=0 被杀 panic 等工程坑。
@@ -18,6 +18,9 @@
 > r28 诊断批合并 20 样本 **18/20 success**，`hit=1` 18/19，**Mode B 直证 1 例**（reader-miss）；
 > 离线 P2 诊断精度修复已构建 r28b（**尚未上机**）。Route D（1MB dmesg 环满）与 ION 方案 B 均未复活（封存）；
 > 已知 `+0x140` stamp-loss panic 与 Mode B 仍存在。
+> **round29–32 收尾（2026-12-29 ~ 12-30）**：r28b 诊断精度修复上机确认 2/2；`r28b + M2 自迁移` clean 基线 20 样本 **18/20（90.0%）**、M2 `verify=ok` 18/18、`hit=1` 19/19，并完成 **60 min clean soak**（心跳 59/59、0 离线、screen/USB 扰动下 adbd 重启后 ghost 存活）；
+> P1「safe-abort 收尾改 clean reboot」落地为 `r31`（T 已 `pid=0`/`init_cred` 时直接 `sys_reboot` → clean reboot；早退出点 EPERM fail-closed 保持 holding），经独立离线评审 + 2 个注入 boot 验证（code31 clean reboot / code13 fail-closed）；`r31` clean 回归 20 样本 **17/20（85.0%）**（3 例均为已知类）。
+> **项目收线**：2.0 线不再排期；剩余为已知自限失败类——`+0x140` stamp-loss panic（约 5%，自愈）、Mode B reader 被抢占（约 3.4%，fail-closed）、慢 trigger 安全 abort（r31 起已过 `pid0` 的 abort 走 clean reboot）。
 > **4.2 线（内核 5.10.43）**：早前从零移植到窗口 PoC，随后在窗口内拿到**全局 permissive
 > （`PERMISSIVE-OK`）**与**假 fops 任意内核读（`ALIAS-READ-OK`）**；旧的 7 条 MAC 候选判死仍成立
 > （C1 走的是另一条候选面）。
@@ -50,7 +53,7 @@
 | 文档 / 证据 | 本文 §1；证据索引 `docs/evidence-index.md` H 节 | 本文 §2；证据索引 A–G 节 | — |
 
 > 设备当前在 HarmonyOS 2.0.0.280；回 4.2 需要整包回刷 4.2.0.121（回滚包在私有仓）。
-> 更新时间：2026-12-29。
+> 更新时间：2026-12-30。
 
 ---
 
@@ -174,16 +177,28 @@
 | round25 | stress 基线 30 样本 **29/30（96.7%）**、0 panic，唯一失败为已知 `capture hit=0`；cgroup 迁移 10 样本 **10/10**；soak s1/s2（各 10 min + USB 对抗）2/2 PASS；Route D Stage 0 只读 gate FAIL（D1：dmesg 1 MB 环满、无 layout 行），Stage 1 按 fail-closed 未执行 |
 | round26 | clean 基线 10 样本 **9/10（90.0%）**、0 panic（唯一失败同型 `capture hit=0`；与 round25 基线分开计，不合并）；soak **30+30+60 min** 三场全 PASS（0 离线/0 扰动/0 panic、`migrate_cgroup=ok`）；timer A/B 直证「`svc usb setFunctions` → adbd 重启 → pre-root ghost 消失 / root-active idle-task panic 自愈」+ same-config no-op 对照；Stage 0 提前到 boot 后 ~28 s 仍 FAIL；ION B1 两次 SLOW（H1 未证实）；S9 闭环（预期 panic 自愈）；r22 旧版二进制 20 样本抽检 17/20 + 1 例 cred618（**旧版样本不与 r25/r24w 新样本混算**） |
 | round27 | `capture hit=0` 离线归因为两机制：**Mode A**（nice 按命令序号奇偶，延迟门 skip 不写 nice ⇒ 重试同 nice 早退、walk 未发生）与 **Mode B**（walk 已发生但 reader 采样瞬态漏采，~1/60 量级）；**Fix-1**（nice 状态机）注入 1/1 + clean **10/10 success**、0 panic；**M2 自迁移 cgroup** 2/2 有效样本 PASS（`[rt] migrate_cgroup verify=ok` 早于 FINAL，host 读 `3:cpuacct:/uid_0`）；D1b 只读探针 FAIL ⇒ Route D 封存不排期 |
-| round28 | 离线 capture 诊断行（`capture-miss none/no-walk/reader-miss` + `[cap] polls/cpu_us`）+ `g_phased` 死线程门控构建 r28（评审 PASS-with-notes、4 条 P2）；M2+Fix-1 合跑两批合计有效成功 **5/5**（1+4）、0 panic；r28 clean 诊断批补跑至 **20 样本 = 18/20 success（90.0%）**，2 例均为已知 `+0x140` stamp-loss panic；进入 capture 的 19 样本 `hit=1` **18/19**，miss none 18 / **reader-miss 1（Mode B 直证：`polls=32,10 cpu_us=155,0`，reader 被抢占）** / no-walk 0；离线修 P2 F1/F2 精度构建 **r28b，尚未上机** |
+| round28 | 离线 capture 诊断行（`capture-miss none/no-walk/reader-miss` + `[cap] polls/cpu_us`）+ `g_phased` 死线程门控构建 r28（评审 PASS-with-notes、4 条 P2）；M2+Fix-1 合跑两批合计有效成功 **5/5**（1+4）、0 panic；r28 clean 诊断批补跑至 **20 样本 = 18/20 success（90.0%）**，2 例均为已知 `+0x140` stamp-loss panic；进入 capture 的 19 样本 `hit=1` **18/19**，miss none 18 / **reader-miss 1（Mode B 直证：`polls=32,10 cpu_us=155,0`，reader 被抢占）** / no-walk 0；离线修 P2 F1/F2 精度构建 r28b（后于 round29 上机确认 2/2） |
 
-**边界（round22–28 之后不变）**：仍为**非持久 root**、`flash.locked=1` 不变、零分区/块设备写；
+**边界（round22–28 之后不变，round29–32 收尾后同口径）**：仍为**非持久 root**、`flash.locked=1` 不变、零分区/块设备写；
 Mode B（reader 抢占导致的 `capture hit=0`）保持 **fail-closed**（`root_phases=13` → holding → 重启，无确定性修法）；
 Route D 与 ION 方案 B 均封存（Route D 依赖 1 MB dmesg ring 留存窗口，ION B1 未进 marker 写回）；
-已知 `rt_mutex_adjust_prio_chain+0x140` stamp-loss panic 仍存在（round28 20 样本中 2 例，均自愈重启、不变量 PASS）。
+已知 `rt_mutex_adjust_prio_chain+0x140` stamp-loss panic 仍存在（round28/r30/r32 各 1–2 例，均自愈重启、不变量 PASS）；
+`r31` 起已过 `pid0` 的 safe-abort 直接 clean reboot（早退出点仍 fail-closed holding）。
 
 离线调研结论（2026-12-26，详见私有仓报告）：CVE-2022-42703（anon_vma UAF）在 280 未修且 shell 可达，但
 Project Zero「stack attack」绑定 x86 固定栈/ptrace/prefetch，arm64 4.14 无等价原语且无 MADV_PAGEOUT/KASAN ⇒
 **No-Go/降级**；4.14.116 其它候选（AF_UNIX UAF、Binder Bad Spin）无更稳现成链 ⇒ GhostLock 仍是基线。
+
+### 1.8 2026-12-29 ~ 12-30 收尾（round29–32）
+
+| 轮次 | 关键结果 |
+|---|---|
+| round29 | r28b 上机确认 **2/2 success**、0 panic；`capture-miss none` 2/2、`[cap] polls/cpu_us` 读数无 0 |
+| round30 | `r28b + M2 自迁移` clean 基线 **20 样本 = 18/20（90.0%）**（1 例已知 `+0x140` rtmutex 自愈 panic、1 例慢 trigger code31 安全失败）；M2 `verify=ok` 18/18 早于 FINAL；进入 capture 19 样本 `hit=1` 19/19；同批附带 **60 min clean soak 完整通过**（心跳 59/59、0 离线、pstore clean、`boot_id` 不变、screen×2/USB×1 扰动下 adbd 重启后 ghost 存活） |
+| round31 | `safe-abort → clean reboot`（`r31`）：把 `do_clean_exit` 首发 `sys_reboot` 抽为共享 `clean_reboot_once`；`root/oracle/pw` 三处 holding 出口只在 `pr!=0` 且 `g_clean_reboot=1` 时请求 T 执行（无应答 5 s / 被 skip / 失败 → 回落 holding）。独立离线评审 PASS-with-notes（可复现构建三方同 sha、无 must-fix）；2 个注入 boot PASS：`code31`（已 `pid0`/`init_cred`）→ clean reboot（`bootreason=reboot`、pstore clean、不变量 PASS）；`code13`（shell cred）→ `-EPERM` fail-closed 保持 holding。纪律：clean reboot 不 fsync，取证需设备侧周期 `sync` |
+| round32 | `r31` clean 回归 **20 样本 = 17/20（85.0%）**；3 例非 success 均为已知类（`+0x140` rtmutex 1、Mode B code13 1、慢 trigger code11 1）；M2 `verify=ok` 17/17、invariants 20/20、`hit=1` 17/18、`bad-G` 0；两次 abort 均在早阶段 EPERM fail-closed |
+| 收尾 | 2.0 线候选表清零、不再排期；主机侧 USB 共享定时器删除（改单次触发）；已知自限失败类只作记录、不排修复 |
+
 
 ---
 
