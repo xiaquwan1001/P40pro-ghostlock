@@ -104,7 +104,7 @@
 | `2026-12-19-permprobe-v2` | perm-probe-v2 上机 16 boot / 0 hit（adb-lost 10、exited 6，pstore 无 panic 签名），未到 permissive 门口；随后停 4.2 上机 |
 | `2026-12-20-harmony2-direct` | 2.0.0.166 系统内零写只读直证：config/policy props；`STATIC_USERMODEHELPER` 未编、HKIP 项、policyvers 29.0 |
 
-## H. 2.0 线：HarmonyOS 2.0.0.280 非持久 root（2026-12-25 ~ 12-30）
+## H. 2.0 线：HarmonyOS 2.0.0.280 非持久 root（2026-12-25 ~ 12-31）
 
 | 证据目录 | 一句话结论 |
 |---|---|
@@ -160,3 +160,9 @@
 | `2026-12-30-round31-offline`、`2026-12-30-round31-abort-reboot` | safe-abort→clean reboot（`r31`）：离线评审 PASS-with-notes；注入 boot PASS（code31 → clean reboot `bootreason=reboot`、pstore clean；code13 → `-EPERM` fail-closed holding） |
 | `2026-12-30-round32-r31-clean` | `r31` clean 回归 **20 样本 = 17/20（85.0%）**；3 例均为已知类（rtmutex 1、Mode B code13 1、慢 trigger code11 1）；`hit=1` 17/18、`bad-G` 0、M2 `verify=ok` 17/17 |
 | 离线调研（round20/21 前后） | A″ 全 type：280 共 2775 type、单 ebitmap_node 上限 384 位，全 type 需 8 节点且现有写原语/页空间不支持 ⇒ 降级；A′ 假 fops 任意读：结构+CFI 成立但载体页 slide 时序未解（ION alias 0/300+）；CVE-2022-42703 离线标定 No-Go（x86 stack attack 不可迁 arm64）；CVE 扫描无更稳替代 ⇒ GhostLock 仍基线 |
+| `2026-12-31-round33-hlk-lane4` | 单 boot：lane4 只读 25/25（含 `/proc/iomem` 6 段，broker 短读截断高区）、G4 oracle 18/18 PASS；HLK 服务栈 Phase 2.5–6 PASS（`glsrv uid/gid=0`、`gl-su -c id -u=0`、未授权拒绝 rc=126）；App 安装+`gl_allow` uid=10216（人工界面/终端复核未做）；亮灭屏 PASS；USB 扰动两次 idle-task panic 自愈（后由 round34 归因为 wrapper 缺陷） |
+| `2026-12-31-round34-usb-isolation` | USB 扰动归因：`setsid nohup sh -c "..."` wrapper 使 ghost 非会话首进程，adbd 重启时被进程组 SIGKILL 连带杀 pid=0 的 T ⇒ idle-task panic；wrapper 4/4 panic vs 直启 `setsid` 4/4 场景（r31-alone、r28b-hlk、r31-hlk、r31-hlk-app）USB 扰动 PASS；round33 USB 结论更正 |
+| `2026-12-31-round35-jitbreak-p1` | JITBreak P1 首步无害验证 PASS（adb shell 域）：`Seccomp=0`、`/dev/mali0` VERSION_CHECK magic `0x80`→11.16 rc=0、SET_FLAGS(0) rc=0、OpenCL 加载、`libGLES_mali.so` GOT 页 `mprotect(RW)` 可写并恢复；无内核写/无 panic、`boot_id`/pstore 不变 |
+| `2026-12-31-round36-ram-calib` | G2-6 RAM 校准完成：r31 broker 分块 `hex /proc/iomem` 重组 6516 B/167 行，8 段 System RAM（含 64 位高区）、MemTotal 7606416 kB；采集前后 clean/pstore clean |
+| `2026-12-31-round36-jitbreak-root` | JITBreak P1 全链尝试（7 attempts，未收口）：JIT race/PTE-page 回收/任意物理 R/W/扫描 cred 置零 `getuid()==0` 直证；attempt4 找到本进程 task/cred 并打印 `*** ROOT: getuid=0 ... ***`，受 HKIP `UID root escalation!` 与 PTE 窗口重映射问题退出；attempt6 race 早失败；批末设备干净 |
+| `2026-12-31-round37-jitbreak-p1` | JITBreak P1 后续（未收口）：cred 识别改只读（不写 uid=0/哨兵，避免 HKIP；shield-free 路线未到达）；证伪 CPU self-map，回归 GPU fill+mprotect+churn_big 窗口并 GPU 清窗（pstore 干净无 Bad page map）；JIT race 早失败同 boot 重试/档位/commit 绑 CPU1；最终 attempt18 `pidcand=25`/`comm=0`/`pairok=1/uidok=0`，task/cred 定位未命中，未进入 verify_root |

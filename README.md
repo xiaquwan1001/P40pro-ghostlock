@@ -1,7 +1,7 @@
 # GhostLock (CVE-2026-43499) on Kirin 990 5G / Huawei P40 Pro — 非持久 root 移植复盘（4.2 / 2.0 双线）
 
 > 一个**非持久 root** 的内核提权移植记录：华为 P40 Pro（ELS-AN00，麒麟 990 5G）。
-> **最新主线（2026-12-30）**：HarmonyOS **2.0.0.280**（内核 4.14.116）实机**非持久 root 成功** ——
+> **最新主线（2026-12-31）**：HarmonyOS **2.0.0.280**（内核 4.14.116）实机**非持久 root 成功** ——
 > 移植 `xiaobright/ghostlock-hlk-al00` 的 GhostLock 4.14 全链，适配改动只有 7 个符号地址 +
 > `mm_struct` slab 几何；随后把能力面扩到 `/proc/1/mem`、块设备只读、`fork/exec` 子进程、
 > `setcon(adbd)`、mount namespace，并解决了 AVC 旧缓存、keyring ENOKEY、干净重启、pid=0 被杀 panic 等工程坑。
@@ -16,11 +16,12 @@
 > 生命周期收尾改为默认 clean reboot（clear 失败回落 sys_reboot）；`capture hit=0` 归因为 Mode A（nice 状态机，
 > Fix-1 修复：注入 1/1 + clean **10/10**）与 Mode B（reader 被抢占，无确定性修法，保持 fail-closed）；
 > r28 诊断批合并 20 样本 **18/20 success**，`hit=1` 18/19，**Mode B 直证 1 例**（reader-miss）；
-> 离线 P2 诊断精度修复已构建 r28b（**尚未上机**）。Route D（1MB dmesg 环满）与 ION 方案 B 均未复活（封存）；
+> 离线 P2 诊断精度修复已构建 r28b（后于 round29 上机确认 2/2）。Route D（1MB dmesg 环满）与 ION 方案 B 均未复活（封存）；
 > 已知 `+0x140` stamp-loss panic 与 Mode B 仍存在。
 > **round29–32 收尾（2026-12-29 ~ 12-30）**：r28b 诊断精度修复上机确认 2/2；`r28b + M2 自迁移` clean 基线 20 样本 **18/20（90.0%）**、M2 `verify=ok` 18/18、`hit=1` 19/19，并完成 **60 min clean soak**（心跳 59/59、0 离线、screen/USB 扰动下 adbd 重启后 ghost 存活）；
 > P1「safe-abort 收尾改 clean reboot」落地为 `r31`（T 已 `pid=0`/`init_cred` 时直接 `sys_reboot` → clean reboot；早退出点 EPERM fail-closed 保持 holding），经独立离线评审 + 2 个注入 boot 验证（code31 clean reboot / code13 fail-closed）；`r31` clean 回归 20 样本 **17/20（85.0%）**（3 例均为已知类）。
-> **项目收线**：2.0 线不再排期；剩余为已知自限失败类——`+0x140` stamp-loss panic（约 5%，自愈）、Mode B reader 被抢占（约 3.4%，fail-closed）、慢 trigger 安全 abort（r31 起已过 `pid0` 的 abort 走 clean reboot）。
+> **round29–32 基线收尾口径**：旧 GhostLock 基线候选表清零；剩余为已知自限失败类——`+0x140` stamp-loss panic（约 5%，自愈）、Mode B reader 被抢占（约 3.4%，fail-closed）、慢 trigger 安全 abort（r31 起已过 `pid0` 的 abort 走 clean reboot）。
+> **round33–37 新线（2026-12-31）**：在 2.0.0.280 单 boot 验证 **HLK 服务栈**（`glsrv`/`gl-su`/`keyprobe`/App 授权）；round33 的 USB 扰动 idle-task panic 经 round34 隔离归因为 launch wrapper 缺陷，改为直启 `setsid` 后 4/4 场景 PASS。另一条 **JITBreak P1** 离线/上机探索线：round35 首步无害验证 PASS，round36 完成 RAM 校准并直证 JIT race/PTE-page 回收/任意物理 R/W/扫描 cred 置零得 `getuid=0`，round37 改只读 cred 识别并回归 GPU+mprotect+churn_big 窗口；**P1 全链仍未收口，剩余阻塞在 task/cred 定位**。旧 GhostLock 基线的已知失败类与边界保持不变，不声称稳定或持久解锁。
 > **4.2 线（内核 5.10.43）**：早前从零移植到窗口 PoC，随后在窗口内拿到**全局 permissive
 > （`PERMISSIVE-OK`）**与**假 fops 任意内核读（`ALIAS-READ-OK`）**；旧的 7 条 MAC 候选判死仍成立
 > （C1 走的是另一条候选面）。
@@ -48,12 +49,12 @@
 |---|---|---|---|
 | 系统 / 内核 | HarmonyOS 2.0.0.280（C00E230R6P6），Android 10 / SDK 29，内核 **4.14.116**（2022-09-29 构建） | HarmonyOS 4.2.0.121，Android 12 / SDK 31，内核 **5.10.43**（2025-11-04 构建） | 103.x（内核/构建日未知） |
 | BL / 入口 | `flash.locked=1`、green、enforcing；只要 `adb shell` | 同左；只要 `adb shell` | 未投入 |
-| 最高成果 | **实机 uid=0（单 boot、无 panic）**：移植 HLK-AL00 GhostLock 4.14 全链；`cred=&init_cred` + `permissive_map` fake ebitmap；broker 下发 root 命令；`fork/exec` 子进程成功；clean reboot 可选 | **窗口内全局 permissive（`PERMISSIVE-OK`）** + **假 fops 任意内核读（`ALIAS-READ-OK`）** + 窗口 PoC / 两个可用域 | — |
-| 边界 | 非持久、`flash.locked=1` 不变；`permissive_map` 只放行 `kernel`/`shell` 两个 type；pid=0 线程被杀会 idle-task panic 自愈；成功率非确定 | 窗口 ~100–250 s、路由命中率 ~20%（35 boot / 7 hit）；12-19 上机 16 boot / 0 hit 后停；设备后来转 2.0 线 | — |
+| 最高成果 | **实机 uid=0（单 boot、无 panic）**：移植 HLK-AL00 GhostLock 4.14 全链；`cred=&init_cred` + `permissive_map` fake ebitmap；broker 下发 root 命令；`fork/exec` 子进程成功；clean reboot 可选；单 boot 验证 HLK 服务栈（`glsrv`/`gl-su`/App 授权）；JITBreak P1 探索线直证任意物理 R/W，但全链未收口 | **窗口内全局 permissive（`PERMISSIVE-OK`）** + **假 fops 任意内核读（`ALIAS-READ-OK`）** + 窗口 PoC / 两个可用域 | — |
+| 边界 | 非持久、`flash.locked=1` 不变；`permissive_map` 单节点窗口 384 个 type（777..1160）；pid=0 线程被杀会 idle-task panic 自愈；成功率非确定；HLK 服务栈依赖已 root 的 launch wrapper 会话（直启 `setsid`）；JITBreak P1 仅为未收口探索线（剩余阻塞 task/cred 定位） | 窗口 ~100–250 s、路由命中率 ~20%（35 boot / 7 hit）；12-19 上机 16 boot / 0 hit 后停；设备后来转 2.0 线 | — |
 | 文档 / 证据 | 本文 §1；证据索引 `docs/evidence-index.md` H 节 | 本文 §2；证据索引 A–G 节 | — |
 
 > 设备当前在 HarmonyOS 2.0.0.280；回 4.2 需要整包回刷 4.2.0.121（回滚包在私有仓）。
-> 更新时间：2026-12-30。
+> 更新时间：2026-12-31。
 
 ---
 
@@ -149,6 +150,7 @@
 
 - 任意 8B 读写 / fake fops 扩展（280 离线标定：结构与旧式 CFI_CLANG 链成立，但**载体页 slide 时序**未解——
   已知页 S 在 spray 时内容冻结、slide 之后才泄出，ION alias 0/300+ 命中；写升级排读链之后）；
+  round33–37 新增 HLK 服务栈与 JITBreak P1 探索线（§1.9）：服务栈可用，JITBreak P1 全链未收口（剩余阻塞 task/cred 定位）；
 - `permissive_map` 扩全 type（280 共 2775 type，单 `ebitmap_node` 上限 384 位 ⇒ 全 type 需 8 节点 +
   可写载体，socket 载体不可达、ION B1 负结果 ⇒ 不做；round24 已用单节点把窗口扩到 384 个 type 777..1160）；
 - selinuxfs `load` 写（未排期，不建议短期写）；
@@ -197,8 +199,19 @@ Project Zero「stack attack」绑定 x86 固定栈/ptrace/prefetch，arm64 4.14 
 | round30 | `r28b + M2 自迁移` clean 基线 **20 样本 = 18/20（90.0%）**（1 例已知 `+0x140` rtmutex 自愈 panic、1 例慢 trigger code31 安全失败）；M2 `verify=ok` 18/18 早于 FINAL；进入 capture 19 样本 `hit=1` 19/19；同批附带 **60 min clean soak 完整通过**（心跳 59/59、0 离线、pstore clean、`boot_id` 不变、screen×2/USB×1 扰动下 adbd 重启后 ghost 存活） |
 | round31 | `safe-abort → clean reboot`（`r31`）：把 `do_clean_exit` 首发 `sys_reboot` 抽为共享 `clean_reboot_once`；`root/oracle/pw` 三处 holding 出口只在 `pr!=0` 且 `g_clean_reboot=1` 时请求 T 执行（无应答 5 s / 被 skip / 失败 → 回落 holding）。独立离线评审 PASS-with-notes（可复现构建三方同 sha、无 must-fix）；2 个注入 boot PASS：`code31`（已 `pid0`/`init_cred`）→ clean reboot（`bootreason=reboot`、pstore clean、不变量 PASS）；`code13`（shell cred）→ `-EPERM` fail-closed 保持 holding。纪律：clean reboot 不 fsync，取证需设备侧周期 `sync` |
 | round32 | `r31` clean 回归 **20 样本 = 17/20（85.0%）**；3 例非 success 均为已知类（`+0x140` rtmutex 1、Mode B code13 1、慢 trigger code11 1）；M2 `verify=ok` 17/17、invariants 20/20、`hit=1` 17/18、`bad-G` 0；两次 abort 均在早阶段 EPERM fail-closed |
-| 收尾 | 2.0 线候选表清零、不再排期；主机侧 USB 共享定时器删除（改单次触发）；已知自限失败类只作记录、不排修复 |
+| 收尾（当时口径） | 旧 GhostLock 基线候选表清零；主机侧 USB 共享定时器删除（改单次触发）；已知自限失败类只作记录、不排修复。后续 round33–37 在 2.0.0.280 上新增 HLK 服务栈/App 授权与 JITBreak P1 探索线（见 §1.9），旧基线已知失败类不变 |
 
+### 1.9 2026-12-31 服务栈与 JITBreak P1（round33–37）
+
+| 轮次 | 关键结果 |
+|---|---|
+| round33 | 单 boot 两段：lane4 只读段 **25/25 PASS**（含 `/proc/iomem`，但 broker 短读只取到 6 段，round36 补齐）、G4 oracle **18/18 PASS**；HLK 服务栈 Phase 2.5–6 **PASS**（`serve attempt=1`、`setcon=11/0`、`glsrv uid/gid=0`、`@ghostlock`、`setlabel shell_exec`、`gl_allow=2000`、`gl-su -c id -u=0 rc=0`、未授权拒绝 `rc=126`）；`GhostLockManager-debug.apk` 安装并授权 `APP_UID=10216`（界面/终端人工复核未做）；亮灭屏 PASS，USB 扰动两次复现 idle-task panic 自愈（**round34 已归因修正**） |
+| round34 | USB 扰动归因隔离：`setsid nohup sh -c "..."` wrapper 使 ghost 不是会话首进程，`svc usb setFunctions` 重启 adbd 时被进程组连带 SIGKILL 杀掉 pid=0 的 T → idle-task panic 自愈；**wrapper 4/4 panic，直启 `setsid nohup ./<bin> root` 后 r31/r28b × HLK/App 4/4 场景 PASS**（adbd 重启后 ghost 存活、`boot_id` 不变、`gl-su id=0`/glsrv 存活、cleanexit、pstore clean、`bootreason=reboot`）；相关 runner/脚本已修并加 selftest 断言 |
+| round35 | JITBreak P1 首步无害验证（adb shell 域）**PASS**：`uid=2000`、`Seccomp=0`、`CapEff=0`、`u:r:shell:s0`；`open /dev/mali0` OK、`VERSION_CHECK` magic `0x80` → `major=11 minor=16 rc=0`、`SET_FLAGS(0)` rc=0；`dlopen libOpenCL` OK、`clGetPlatformIDs np=1`、`libGLES_mali.so` base `0x7d83650000`；GOT 页 `r--p` → `mprotect(RW)` rc=0 → 原值写回 OK → 恢复 RO；无内核写、无 panic、`boot_id` 不变、pstore clean |
+| round36 | **G2-6 RAM 校准完成**：r31 broker 分块 `hex /proc/iomem` 重组得完整 6516 B / 167 行，**8 段 System RAM**（含 `0x100000000-0x1ffffffff` 与 `0x800000000-0x81fffffff`），MemTotal `7606416 kB`；JIT race/PTE-page 回收/任意物理 R/W/扫描到本进程 cred 并物理置零得 `getuid()==0` 均已直证；attempt4 找到本进程 task/cred 并打印 `*** ROOT: getuid=0 ... ***`，但随后受 HKIP `UID root escalation!` 与 PTE 窗口重映射影响退出；attempt6 JIT race 早失败；**P1 全链未收口**，批末设备干净 |
+| round37 | **P1 全链仍未收口**；改进① cred 识别改只读（不再以临时写 uid=0/哨兵识别 cred，避免 HKIP；最终走 `uid=2000 + cap_effective + SELinux → setresuid(0,0,1)` 的 shield-free 路线，但未到达）；改进② 证伪 CPU self-map（CPU alias 写 PTE 页对页表遍历不可见），回归 **GPU fill + mprotect + churn_big** 窗口，可稳定读到真实 RAM 内容，退出前 GPU 清窗+写零+读 fault 校验，批末 pstore 干净无 Bad page map；JIT race 早失败以同 boot 重试/`JITBREAK_RACE_US` 档位/commit 绑 CPU1 缓解。**剩余阻塞 = task/cred 定位**：最终 attempt18 扫描正常（`pidcand=25`、`comm=0`、`pairok=1/uidok=0`），但 `task+0x9f0` 校验多数为 0/不符合 cred 指针，未能找到本进程 task/cred，未进入 `verify_root` |
+
+**边界（round33–37 之后）**：仍为**非持久 root**、`flash.locked=1` 不变、零分区/块设备写；HLK 服务栈/App 授权依附于单 boot root 会话，重启即失效；JITBreak P1 是独立探索线，当前只到物理 R/W 与诊断阶段，**未得到稳定 root、未收口、不改变持久解锁无软件路径的结论**；旧 GhostLock 基线的已知失败类（`+0x140` stamp-loss、Mode B fail-closed、慢 trigger 安全 abort）继续按 §1.7–§1.8 口径保留。
 
 ---
 
